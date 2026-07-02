@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>Cooplon API — Documentation</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Interactive API documentation for Cooplon — a multi-tenant SaaS backend for halal cooperative financial management in Nigeria."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+        font-family: "Inter", sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <redoc
+      spec-url="./openapi.yaml"
+      expand-responses="200,201"
+      hide-download-button="false"
+      theme='{
+        "colors": {
+          "primary": { "main": "#6366f1" },
+          "text": { "primary": "#1e293b", "secondary": "#64748b" },
+          "http": {
+            "get":    "#22c55e",
+            "post":   "#6366f1",
+            "put":    "#f59e0b",
+            "patch":  "#f59e0b",
+            "delete": "#ef4444"
+          }
+        },
+        "typography": {
+          "fontSize": "15px",
+          "fontFamily": "Inter, sans-serif",
+          "headings": {
+            "fontFamily": "Inter, sans-serif",
+            "fontWeight": "700"
+          },
+          "code": {
+            "fontFamily": "JetBrains Mono, monospace",
+            "fontSize": "13px"
+          }
+        },
+        "sidebar": {
+          "width": "280px",
+          "backgroundColor": "#0f172a",
+          "textColor": "#e2e8f0"
+        },
+        "rightPanel": {
+          "backgroundColor": "#1e293b"
+        },
+        "logo": {
+          "maxHeight": "48px"
+        },
+        "spacing": {
+          "sectionVertical": 20
+        }
+      }'
+    ></redoc>
+    <script src="https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js"></script>
+  </body>
+</html>

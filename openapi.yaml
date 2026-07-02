@@ -1,0 +1,2905 @@
+openapi: 3.1.0
+
+info:
+  title: cooplon API
+  version: 1.0.0
+  description: |
+    Backend API for Cooplon — a multi-tenant SaaS platform for halal cooperative
+    societies in Nigeria.
+
+    ## Tenancy
+
+    Every cooperative is an isolated tenant. All tenant-scoped routes require a
+    resolved tenant context:
+
+    1. **Production:** derived from the request subdomain (e.g. `alnoor.cooplon.com`)
+
+    2. **Development / Test:** pass the `X-Tenant-Subdomain` header (e.g. `alnoor`)
+
+    ## Authentication
+
+    Three independent authentication contexts exist:
+
+    | Context | Who | How |
+    |---|---|---|
+    | `memberAuth` | Cooperative members | JWT issued on `POST /api/auth/member/login` |
+    | `adminAuth` | Cooperative admin members | JWT issued on `POST /api/auth/admin/login` |
+    | `platformAuth` | Cooplon platform staff | JWT issued on `POST /api/auth/platform/login` |
+
+    Pass the token as: `Authorization: Bearer <token>`
+
+    ## Halal Constraints
+
+    This platform serves halal cooperatives. Interest (riba) is forbidden and is
+    not implemented anywhere in this API. Loans are interest-free. Profit sharing
+    will be supported as the permissible alternative. This is only v1 of the platform,
+    more features will be added in the future.
+
+servers:
+  - url: http://localhost:3000
+    description: Local development
+  - url: https://api.cooplon.com
+    description: Production
+
+# ─────────────────────────────────────────────
+# TAGS
+# ─────────────────────────────────────────────
+tags:
+  - name: Auth
+    description: Authentication for all user types
+  - name: Members
+    description: Cooperative member management
+  - name: Contributions
+    description: Member contribution records
+  - name: Loans
+    description: Loan applications and lifecycle management
+  - name: Repayments
+    description: Loan repayment records
+  - name: Virtual Accounts
+    description: Paystack virtual accounts assigned to members
+  - name: Transactions
+    description: Read-only transaction log (admin)
+  - name: Plugins
+    description: Tenant plugin management
+  - name: Platform Admin
+    description: Platform-level administration (Cooplon staff only)
+  - name: Onboarding
+    description: Self-service cooperative registration
+  - name: Webhooks
+    description: Inbound webhooks from external services (e.g. Paystack)
+
+# ─────────────────────────────────────────────
+# SECURITY SCHEMES
+# ─────────────────────────────────────────────
+components:
+  securitySchemes:
+    memberAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT issued to cooperative members on login
+
+    adminAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT issued to cooperative admin members on login
+
+    platformAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT issued to Cooplon platform staff on login
+
+  # ─────────────────────────────────────────────
+  # PARAMETERS
+  # ─────────────────────────────────────────────
+  parameters:
+    TenantSubdomain:
+      name: X-Tenant-Subdomain
+      in: header
+      required: false
+      description: >
+        Required in development/test environments only. In production, tenant
+        context is derived from the subdomain of the request host.
+      schema:
+        type: string
+        example: alnoor
+
+    MemberId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Member UUID
+
+    LoanId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Loan UUID
+
+    RepaymentId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Repayment UUID
+
+    ContributionId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Contribution UUID
+
+    TenantId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Tenant UUID
+
+    PluginSlug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        example: loan:guarantor
+      description: Plugin slug (namespaced, e.g. loan:guarantor)
+
+    PageParam:
+      name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+      description: Page number (1-indexed)
+
+    LimitParam:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      description: Number of records per page
+
+  # ─────────────────────────────────────────────
+  # SCHEMAS
+  # ─────────────────────────────────────────────
+  schemas:
+    # ── Pagination ──────────────────────────────
+    Pagination:
+      type: object
+      required: [total, page, limit, totalPages]
+      properties:
+        total:
+          type: integer
+          description: Total number of records matching the query
+          example: 120
+        page:
+          type: integer
+          description: Current page number
+          example: 2
+        limit:
+          type: integer
+          description: Records per page
+          example: 20
+        totalPages:
+          type: integer
+          description: Total number of pages
+          example: 6
+
+    # ── Error ────────────────────────────────────
+    Error:
+      type: object
+      required: [success, error]
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code in SCREAMING_SNAKE_CASE
+              example: LOAN_POLICY_VIOLATION
+            message:
+              type: string
+              description: Human-readable description of the error
+              example: Loan disbursements are paused during Ramadan for this cooperative.
+
+    # ── Member ───────────────────────────────────
+    Member:
+      type: object
+      required:
+        [id, firstName, lastName, phoneNumber, isAdmin, role, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+          example: Ahmed
+        lastName:
+          type: string
+          example: Hassan
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+          example: ahmed@example.com
+        phoneNumber:
+          type: string
+          example: "+2348012345678"
+        isAdmin:
+          type: boolean
+          description: Whether this member has admin privileges in the cooperative
+        role:
+          type: string
+          description: >
+            Named role within the cooperative. A member can have a named role
+            without being an admin. Admin privileges are controlled by isAdmin separately.
+          example: treasurer
+        status:
+          type: string
+          enum: [active, inactive, suspended, pending_kyc]
+        kycData:
+          type:
+            - object
+            - "null"
+          description: KYC information. Shape is cooperative-specific.
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+        lastActive:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    MemberRegistrationRequest:
+      type: object
+      required: [firstName, lastName, phoneNumber, password, otp]
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: Ahmed
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: Hassan
+        email:
+          type: string
+          format: email
+          example: ahmed@example.com
+        phoneNumber:
+          type: string
+          example: "+2348012345678"
+        password:
+          type: string
+          format: password
+          minLength: 8
+        otp:
+          type: integer
+          description: One-time password provided by the cooperative admin for registration
+          example: 123456
+
+    MemberRegistrationResponse:
+      type: object
+      required: [id, firstName, lastName, phoneNumber, isAdmin, role, status, createdAt, token, refreshToken, expiresAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+          example: Ahmed
+        lastName:
+          type: string
+          example: Hassan
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+        phoneNumber:
+          type: string
+          example: "+2348012345678"
+        isAdmin:
+          type: boolean
+        role:
+          type: string
+        status:
+          type: string
+          enum: [active, inactive, suspended, pending_kyc]
+        kycData:
+          type:
+            - object
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        lastActive:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        token:
+          type: string
+          description: JWT bearer token
+        refreshToken:
+          type: string
+          description: Refresh token
+        expiresAt:
+          type: string
+          format: date-time
+
+    MemberUpdateRequest:
+      type: object
+      description: |
+        All fields are optional. Only provided fields are updated.
+        Strict access control is enforced:
+        - Members may only update personal fields (Member-only).
+        - Admins may only update cooperative-specific fields (Admin-only).
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 50
+          description: Member-only.
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 50
+          description: Member-only.
+        email:
+          type: string
+          format: email
+          description: Member-only.
+        phoneNumber:
+          type: string
+          description: Member-only.
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: Member-only.
+        isAdmin:
+          type: boolean
+          description: Admin-only. Promotes or demotes a member's admin status.
+        role:
+          type: string
+          description: Admin-only. Sets the member's named role.
+        status:
+          type: string
+          enum: [active, inactive, suspended, pending_kyc]
+          description: Admin-only. Updates the member's operational status.
+        kycData:
+          type: object
+          description: Member-only. Cooperative-specific KYC information.
+
+    # ── Contribution ─────────────────────────────
+    Contribution:
+      type: object
+      required:
+        [
+          id,
+          memberId,
+          amount,
+          status,
+          contributionType,
+          paymentReference,
+          createdAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        memberId:
+          type: string
+          format: uuid
+        virtualAccountId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: The virtual account that received this payment
+        amount:
+          type: number
+          description: Amount in NGN (kobo-free — store and return as naira)
+          example: 5000
+        status:
+          type: string
+          enum: [pending, completed, failed]
+        contributionType:
+          type: string
+        paymentReference:
+          type: string
+          description: Paystack payment reference
+          example: PAY_abc123xyz
+        note:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+
+    # ── Virtual Account ───────────────────────────
+    VirtualAccount:
+      type: object
+      required:
+        [
+          id,
+          memberId,
+          accountNumber,
+          accountName,
+          bankName,
+          bankCode,
+          isActive,
+          createdAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        memberId:
+          type: string
+          format: uuid
+        accountNumber:
+          type: string
+          example: "0123456789"
+        accountName:
+          type: string
+          example: Cooplon/Ahmed Hassan
+        bankName:
+          type: string
+          example: Wema Bank
+        bankCode:
+          type: string
+          example: "035"
+        paystackCustomerId:
+          type:
+            - string
+            - "null"
+        paystackDvaId:
+          type:
+            - string
+            - "null"
+        isActive:
+          type: boolean
+          description: >
+            Only one virtual account is active per member at a time.
+            Inactive accounts are retained for audit purposes and must never be deleted.
+        createdAt:
+          type: string
+          format: date-time
+        deactivatedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+
+    # ── Loan ─────────────────────────────────────
+    Loan:
+      type: object
+      required:
+        - id
+        - memberId
+        - amount
+        - reason
+        - dueDate
+        - installmentAmount
+        - installmentCount
+        - paymentFrequency
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        memberId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          description: Loan principal in NGN
+          example: 100000
+        reason:
+          type: string
+          description: Member-provided reason for the loan
+          example: Business expansion
+        dueDate:
+          type: string
+          format: date-time
+        installmentAmount:
+          type: number
+          description: Amount due per installment in NGN
+          example: 8334
+        installmentCount:
+          type: number
+          description: Total number of installments
+          example: 12
+        paymentFrequency:
+          type: string
+          enum: [weekly, bi-weekly, monthly]
+        status:
+          type: string
+          enum: [pending, approved, rejected, disbursed, completed, defaulted]
+        disbursementDetails:
+          type:
+            - object
+            - "null"
+          description: Member's bank account for manual disbursement by admin
+          required: [bankName, accountNumber, accountName]
+          properties:
+            bankName:
+              type: string
+              example: Access Bank
+            accountNumber:
+              type: string
+              example: "0123456789"
+            accountName:
+              type: string
+              example: Ahmed Hassan
+        approvedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: admin_members.id of the admin who approved the loan
+        approvedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        rejectedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+        rejectedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        disbursedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: admin_members.id of the admin who confirmed disbursement
+        disbursedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        rejectionReason:
+          type:
+            - string
+            - "null"
+          description: Admin-provided reason for rejection, visible to the member
+          example: "The Cooperative is not liquid."
+        createdAt:
+          type: string
+          format: date-time
+
+    LoanApplicationRequest:
+      type: object
+      required:
+        [
+          amount,
+          reason,
+          dueDate,
+          installmentAmount,
+          installmentCount,
+          paymentFrequency,
+          disbursementDetails,
+        ]
+      properties:
+        amount:
+          type: number
+          minimum: 1
+          example: 100000
+        reason:
+          type: string
+          minLength: 10
+          example: Business expansion
+        dueDate:
+          type: string
+          format: date-time
+        installmentAmount:
+          type: number
+          minimum: 1
+          example: 8334
+        installmentCount:
+          type: number
+          minimum: 1
+          example: 12
+        paymentFrequency:
+          type: string
+          enum: [weekly, bi-weekly, monthly]
+        disbursementDetails:
+          type: object
+          required: [bankName, accountNumber, accountName]
+          description: >
+            Member's personal bank account for loan disbursement.
+            Admin will transfer manually to this account after approval.
+          properties:
+            bankName:
+              type: string
+              example: Access Bank
+            accountNumber:
+              type: string
+              example: "0123456789"
+            accountName:
+              type: string
+              example: Ahmed Hassan
+
+    LoanRejectionRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          description: Admin-provided reason for rejection, visible to the member
+          example: Insufficient contribution history
+
+    # ── Repayment ────────────────────────────────
+    Repayment:
+      type: object
+      required: [id, loanId, amountPaid, paymentDate, paymentReference]
+      properties:
+        id:
+          type: string
+          format: uuid
+        loanId:
+          type: string
+          format: uuid
+        amountPaid:
+          type: number
+          example: 8334
+        paymentDate:
+          type: string
+          format: date-time
+        paymentReference:
+          type: string
+          example: PAY_repay_abc123
+
+    # ── Transaction ──────────────────────────────
+    Transaction:
+      type: object
+      required: [id, memberId, transactionType, amount, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        memberId:
+          type: string
+          format: uuid
+        transactionType:
+          type: string
+          enum: [contribution, loan_disbursement, repayment]
+        referenceId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: UUID of the source record (contribution, loan, or repayment)
+        amount:
+          type: number
+          example: 5000
+        description:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+
+    # ── Plugin ───────────────────────────────────
+    Plugin:
+      type: object
+      required: [slug, name, isEnabled, config, activatedAt]
+      properties:
+        slug:
+          type: string
+          example: loan:guarantor
+        name:
+          type: string
+          example: Guarantor Requirement
+        description:
+          type:
+            - string
+            - "null"
+        version:
+          type: string
+          example: 1.0.0
+        isEnabled:
+          type: boolean
+        config:
+          type: object
+          description: Tenant-specific configuration for this plugin
+          additionalProperties: true
+        activatedAt:
+          type: string
+          format: date-time
+
+    PluginActivationRequest:
+      type: object
+      required: [pluginSlug, config]
+      properties:
+        pluginSlug:
+          type: string
+          example: loan:guarantor
+        config:
+          type: object
+          description: >
+            Plugin configuration. Must conform to the plugin's config_schema.
+            All fields are optional unless specified as required in the plugin's schema.
+          additionalProperties: true
+          example:
+            guarantor_count: 2
+            guarantor_must_be_member: true
+
+    PluginConfigUpdateRequest:
+      type: object
+      required: [config]
+      properties:
+        config:
+          type: object
+          description: Updated plugin configuration. Replaces the existing config entirely.
+          additionalProperties: true
+
+    # ── Tenant (Platform Admin view) ─────────────
+    Tenant:
+      type: object
+      required: [id, name, subdomain, schemaName, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Al-Noor Cooperative
+        subdomain:
+          type: string
+          example: alnoor
+        schemaName:
+          type: string
+          example: tenant_alnoor
+        status:
+          type: string
+          enum: [active, pending, inactive, suspended]
+        paystackRcp:
+          type:
+            - string
+            - "null"
+          description: Paystack transfer recipient code for the cooperative's bank account
+        createdAt:
+          type: string
+          format: date-time
+
+    TenantOnboardingRequest:
+      type: object
+      required: [name, subdomain, adminFirstName, adminLastName, adminPhone]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          example: Al-Noor Cooperative
+        subdomain:
+          type: string
+          minLength: 2
+          maxLength: 63
+          pattern: "^[a-z0-9][a-z0-9-]*[a-z0-9]$"
+          description: >
+            Lowercase alphanumeric with hyphens. Must be unique across the platform.
+            Becomes the cooperative's schema name (tenant_{subdomain}) and login subdomain.
+          example: alnoor
+        adminFirstName:
+          type: string
+          example: Ahmed
+        adminLastName:
+          type: string
+          example: Hassan
+        adminPhone:
+          type: string
+          example: "+2348012345678"
+
+    TenantOnboardingResponse:
+      type: object
+      required: [tenant, initialAdmin]
+      properties:
+        tenant:
+          $ref: "#/components/schemas/Tenant"
+        initialAdmin:
+          type: object
+          required: [email, note]
+          properties:
+            email:
+              type: string
+              format: email
+              description: Auto-generated admin email in the format chairman@{subdomain}.cooplon.com
+              example: chairman@alnoor.cooplon.com
+            note:
+              type: string
+              example: Admin must set their password on first login.
+
+    # ── Auth ─────────────────────────────────────
+    LoginResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        data:
+          type: object
+          required: [token, expiresAt, user]
+          properties:
+            token:
+              type: string
+              description: JWT bearer token
+            expiresAt:
+              type: string
+              format: date-time
+            user:
+              type: object
+              description: |
+                Profile of the authenticated user. Shape varies by auth context:
+                - memberAuth: Member object (id, firstName, lastName, role, isAdmin, ...)
+                - adminAuth: admin_members record (id, email, role, memberId)
+                - platformAuth: cooplon_admins record (id, email, fullName, role)
+              additionalProperties: true
+
+    # ── Onboarding ──────────────────────────────
+    CooperativeRegistrationRequest:
+      type: object
+      required: [name, subdomain, adminFirstName, adminLastName, adminPhone]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          description: Legal name of the cooperative society
+          example: Al-Noor Cooperative
+        subdomain:
+          type: string
+          minLength: 2
+          maxLength: 63
+          pattern: "^[a-z0-9][a-z0-9-]*[a-z0-9]$"
+          description: >
+            Lowercase alphanumeric with hyphens. Must be unique.
+            Becomes the cooperative's schema name (tenant_{subdomain})
+            and login subdomain ({subdomain}.cooplon.com).
+          example: alnoor
+        adminFirstName:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: Ahmed
+        adminLastName:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: Hassan
+        adminPhone:
+          type: string
+          description: Phone number of the founding chairman/admin
+          example: "+2348012345678"
+
+    CooperativeRegistrationResponse:
+      type: object
+      required: [tenant, initialAdmin]
+      properties:
+        tenant:
+          type: object
+          required: [id, name, subdomain, status]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+              example: Al-Noor Cooperative
+            subdomain:
+              type: string
+              example: alnoor
+            status:
+              type: string
+              enum: [pending]
+              description: >
+                Self-registered cooperatives start with 'pending' status.
+                A platform admin must activate the tenant before it becomes usable.
+        initialAdmin:
+          type: object
+          required: [email, note]
+          properties:
+            email:
+              type: string
+              format: email
+              description: Auto-generated admin email for first login
+              example: chairman@alnoor.cooplon.com
+            note:
+              type: string
+              example: >
+                Your cooperative has been registered and is pending activation by the Cooplon team.
+                You will receive a notification once your cooperative is approved.
+
+  # ─────────────────────────────────────────────
+  # RESPONSES (reusable)
+  # ─────────────────────────────────────────────
+  responses:
+    400BadRequest:
+      description: Bad request — validation error or malformed input
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            success: false
+            error:
+              code: VALIDATION_ERROR
+              message: "phoneNumber: Invalid phone number format"
+
+    401Unauthorized:
+      description: Missing or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            success: false
+            error:
+              code: UNAUTHORIZED
+              message: Authentication token is missing or invalid.
+
+    403Forbidden:
+      description: Authenticated but not permitted to perform this action
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            success: false
+            error:
+              code: FORBIDDEN
+              message: You do not have permission to perform this action.
+
+    404NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            success: false
+            error:
+              code: NOT_FOUND
+              message: The requested resource was not found.
+
+    409Conflict:
+      description: Conflict — resource already exists
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            success: false
+            error:
+              code: CONFLICT
+              message: A member with this phone number already exists.
+
+    422PolicyViolation:
+      description: Operation blocked by a cooperative plugin policy
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            success: false
+            error:
+              code: POLICY_VIOLATION
+              message: Loan disbursements are paused during Ramadan for this cooperative.
+
+    500ServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            success: false
+            error:
+              code: INTERNAL_ERROR
+              message: An unexpected error occurred. Please try again.
+
+# ─────────────────────────────────────────────
+# PATHS
+# ─────────────────────────────────────────────
+paths:
+  # ════════════════════════════════════════════
+  # AUTH
+  # ════════════════════════════════════════════
+
+  /api/auth/member/login:
+    post:
+      operationId: loginMember
+      tags: [Auth]
+      summary: Member login
+      description: Authenticates a cooperative member and returns a JWT.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phoneNumber, password]
+              properties:
+                phoneNumber:
+                  type: string
+                  example: "+2348012345678"
+                password:
+                  type: string
+                  format: password
+      responses:
+        "200":
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  /api/auth/admin/login:
+    post:
+      operationId: loginAdmin
+      tags: [Auth]
+      summary: Cooperative admin login
+      description: |
+        Authenticates a cooperative admin member. Admin emails follow the format:
+        `{role}@{subdomain}.cooplon.com` (e.g. `chairman@alnoor.cooplon.com`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: chairman@alnoor.cooplon.com
+                password:
+                  type: string
+                  format: password
+      responses:
+        "200":
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  /api/auth/admin/set-password:
+    post:
+      operationId: setAdminPassword
+      tags: [Auth]
+      summary: Set password on first login
+      description: |
+        Admin members are created with a null password. This endpoint allows them
+        to set their password on first login using the temporary token issued during
+        tenant onboarding.
+      security:
+        - adminAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+      responses:
+        "200":
+          description: Password set successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Password set successfully. Please log in again.
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  /api/auth/platform/login:
+    post:
+      operationId: loginPlatformAdmin
+      tags: [Auth]
+      summary: Platform admin login
+      description: Authenticates a Cooplon platform staff member (not a cooperative admin).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: support@cooplon.com
+                password:
+                  type: string
+                  format: password
+      responses:
+        "200":
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+  /api/auth/refresh:
+    post:
+      operationId: refreshTokens
+      tags: [Auth]
+      summary: Refresh authentication tokens
+      description: Issues a new JWT and refresh token using a valid, non-expired refresh token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+                  description: A valid refresh token
+      responses:
+        "200":
+          description: Tokens refreshed successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  /api/auth/logout:
+    post:
+      operationId: logout
+      tags: [Auth]
+      summary: Logout member
+      description: |
+        Logs out the user. Two modes are supported:
+        1. Single Device: Provide a `refreshToken` to revoke just that session.
+        2. Global Logout: Omit the `refreshToken` to revoke ALL active sessions for the user.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+        - platformAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken:
+                  type: string
+                  description: The refresh token to revoke (omit for global logout)
+      responses:
+        "200":
+          description: Logged out successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Logged out successfully
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  # ════════════════════════════════════════════
+  # MEMBERS
+  # ════════════════════════════════════════════
+
+  /api/member:
+    post:
+      tags: [Members]
+      operationId: registerMember
+      summary: Register a new member
+      description: |
+        Registers a new member in the cooperative. No authentication required —
+        this is the self-registration endpoint.
+
+        Registration is gated by an OTP. The OTP must be generated by a cooperative
+        admin using their portal and given to the prospective member out-of-band.
+
+        Successful registration returns tokens, logging the member in immediately.
+        Their initial status is `pending_kyc`.
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemberRegistrationRequest"
+      responses:
+        "201":
+          description: Member registered successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/MemberRegistrationResponse"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "409":
+          $ref: "#/components/responses/409Conflict"
+        "422":
+          $ref: "#/components/responses/422PolicyViolation"
+
+  /api/members:
+    get:
+      tags: [Members]
+      operationId: listMembers
+      summary: List members
+      description: Returns a paginated list of all members in the cooperative. Admin only.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [active, inactive, suspended]
+          description: Filter by member status
+      responses:
+        "200":
+          description: List of members
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Member"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/member/{id}:
+    get:
+      tags: [Members]
+      operationId: getMember
+      summary: Get member details
+      description: |
+        Returns details for a single member.
+        - Members may only fetch their own record.
+        - Admins may fetch any member's record.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      responses:
+        "200":
+          description: Member details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Member"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+    patch:
+      tags: [Members]
+      operationId: updateMember
+      summary: Update member profile
+      description: |
+        Updates a member's profile fields.
+        - Members may only update their own record.
+        - Admins may update any member's record.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemberUpdateRequest"
+      responses:
+        "200":
+          description: Member updated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Member"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+    delete:
+      tags: [Members]
+      operationId: deleteMember
+      summary: Soft-delete a member
+      description: |
+        Marks a member as deleted. The record is retained in the database.
+        Admin only. A member with an active loan cannot be deleted.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      responses:
+        "200":
+          description: Member deleted successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Member has been removed from the cooperative.
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: Cannot delete a member with an active loan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: MEMBER_HAS_ACTIVE_LOAN
+                  message: This member has an active loan and cannot be removed.
+
+  # ════════════════════════════════════════════
+  # CONTRIBUTIONS
+  # ════════════════════════════════════════════
+
+  /api/contributions:
+    get:
+      tags: [Contributions]
+      operationId: listContributions
+      summary: List contributions
+      description: |
+        Returns a paginated list of contributions.
+        - Members see only their own contributions.
+        - Admins see all contributions across the cooperative.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - name: memberId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Filter by member (admin only)
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, completed, failed]
+      responses:
+        "200":
+          description: List of contributions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Contribution"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  /api/contributions/{id}:
+    get:
+      tags: [Contributions]
+      operationId: getContribution
+      summary: Get contribution details
+      description: |
+        Returns details for a single contribution.
+        - Members may only fetch their own contributions.
+        - Admins may fetch any contribution.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/ContributionId"
+      responses:
+        "200":
+          description: Contribution details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Contribution"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  # ════════════════════════════════════════════
+  # LOANS
+  # ════════════════════════════════════════════
+
+  /api/loans:
+    post:
+      tags: [Loans]
+      operationId: applyForLoan
+      summary: Apply for a loan
+      description: |
+        Submits a loan application. Member auth only.
+
+        The application is created with status `pending`. Plugin hooks are fired
+        at approval time, not application time.
+
+        The member must provide their personal bank account details for manual
+        disbursement by an admin after approval.
+      security:
+        - memberAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoanApplicationRequest"
+      responses:
+        "201":
+          description: Loan application submitted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Loan"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+    get:
+      tags: [Loans]
+      operationId: listLoans
+      summary: List loans
+      description: |
+        Returns a paginated list of loans.
+        - Members see only their own loans.
+        - Admins see all loans across the cooperative.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, approved, rejected, disbursed, completed, defaulted]
+        - name: memberId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Filter by member (admin only)
+      responses:
+        "200":
+          description: List of loans
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Loan"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  /api/loans/{id}:
+    get:
+      tags: [Loans]
+      operationId: getLoan
+      summary: Get loan details
+      description: |
+        Returns details for a single loan.
+        - Members may only fetch their own loans.
+        - Admins may fetch any loan.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/LoanId"
+      responses:
+        "200":
+          description: Loan details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Loan"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  /api/loans/{id}/approve:
+    patch:
+      tags: [Loans]
+      operationId: approveLoan
+      summary: Approve a loan application
+      description: |
+        Moves a loan from `pending` to `approved`. Admin only.
+
+        Plugin hooks (`beforeLoanApproval`) are fired here. If any active plugin
+        blocks the approval (e.g. guarantor not present, Ramadan freeze active),
+        the request returns 422 with a POLICY_VIOLATION error.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/LoanId"
+      responses:
+        "200":
+          description: Loan approved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Loan"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: Loan is not in a state that can be approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: INVALID_LOAN_STATE
+                  message: Only pending loans can be approved.
+        "422":
+          $ref: "#/components/responses/422PolicyViolation"
+
+  /api/loans/{id}/reject:
+    patch:
+      tags: [Loans]
+      operationId: rejectLoan
+      summary: Reject a loan application
+      description: Moves a loan from `pending` to `rejected`. Admin only.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/LoanId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoanRejectionRequest"
+      responses:
+        "200":
+          description: Loan rejected
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Loan"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: Loan is not in a state that can be rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: INVALID_LOAN_STATE
+                  message: Only pending loans can be rejected.
+
+  /api/loans/{id}/disburse:
+    patch:
+      tags: [Loans]
+      operationId: disburseLoan
+      summary: Mark loan as disbursed
+      description: |
+        Moves a loan from `approved` to `disbursed`. Admin only.
+
+        This is a manual confirmation that the admin has transferred funds to the
+        member's bank account outside the platform. The platform does not initiate
+        or verify the transfer itself in v1.
+
+        The `afterLoanDisbursed` hook is fired after the status update.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/LoanId"
+      responses:
+        "200":
+          description: Loan marked as disbursed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Loan"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: Loan is not in a state that can be disbursed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: INVALID_LOAN_STATE
+                  message: Only approved loans can be marked as disbursed.
+
+  # ════════════════════════════════════════════
+  # REPAYMENTS
+  # ════════════════════════════════════════════
+
+  /api/repayments:
+    get:
+      tags: [Repayments]
+      operationId: listRepayments
+      summary: List repayments
+      description: |
+        Returns a paginated list of repayments.
+        - Members see only repayments for their own loans.
+
+        - Admins see all repayments. Use `loanId` to filter.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - name: loanId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Filter repayments by loan
+      responses:
+        "200":
+          description: List of repayments
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Repayment"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  /api/repayments/{id}:
+    get:
+      tags: [Repayments]
+      operationId: getRepayment
+      summary: Get repayment details
+      description: |
+        Returns details for a single repayment.
+        - Members may only fetch repayments for their own loans.
+        - Admins may fetch any repayment.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/RepaymentId"
+      responses:
+        "200":
+          description: Repayment details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Repayment"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  # ════════════════════════════════════════════
+  # VIRTUAL ACCOUNTS
+  # ════════════════════════════════════════════
+
+  /api/virtual-accounts:
+    post:
+      tags: [Virtual Accounts]
+      operationId: generateVirtualAccount
+      summary: Generate a new virtual account
+      description: |
+        Generates a new Paystack dedicated virtual account (DVA) for a member.
+
+        If the member already has an active virtual account, it is soft-deleted
+        (is_active set to false) before the new one is created. The old account
+        is never hard-deleted — it is retained for payment audit trails.
+
+        Members may generate an account for themselves. Admins may generate one
+        for any member by passing memberId in the request body.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                memberId:
+                  type: string
+                  format: uuid
+                  description: >
+                    Required when called with adminAuth.
+                    Ignored when called with memberAuth (own account is used).
+      responses:
+        "201":
+          description: Virtual account created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/VirtualAccount"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "500":
+          $ref: "#/components/responses/500ServerError"
+
+    get:
+      tags: [Virtual Accounts]
+      operationId: getActiveVirtualAccount
+      summary: Get active virtual account
+      description: |
+        Returns the currently active virtual account for a member.
+        - Members retrieve their own account.
+        - Admins may pass memberId as a query param to retrieve any member's account.
+      security:
+        - memberAuth: []
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - name: memberId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Required when called with adminAuth
+      responses:
+        "200":
+          description: Active virtual account
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/VirtualAccount"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "404":
+          description: No active virtual account found for this member
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: NO_ACTIVE_VIRTUAL_ACCOUNT
+                  message: This member does not have an active virtual account.
+
+  # ════════════════════════════════════════════
+  # TRANSACTIONS
+  # ════════════════════════════════════════════
+
+  /api/transactions:
+    get:
+      tags: [Transactions]
+      operationId: listTransactions
+      summary: List all transactions
+      description: |
+        Returns a paginated, read-only transaction log for the cooperative.
+        Admin only.
+
+        This table is append-only — records are never updated or deleted.
+        It cross-references contributions, loan disbursements, and repayments
+        via referenceId.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - name: memberId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Filter by member
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [contribution, loan_disbursement, repayment]
+          description: Filter by transaction type
+      responses:
+        "200":
+          description: Transaction log
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Transaction"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  # ════════════════════════════════════════════
+  # PLUGINS
+  # ════════════════════════════════════════════
+
+  /api/plugins:
+    get:
+      tags: [Plugins]
+      operationId: listAvailablePlugins
+      summary: List available plugins for the tenant
+      description: |
+        Returns all plugins offered by the platform and the tenant's current activation status/config.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: Available plugins
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Plugin"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/plugins/active:
+    get:
+      tags: [Plugins]
+      operationId: listActivePlugins
+      summary: List active plugins for the tenant
+      description: Returns only plugins currently activated for this cooperative.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: Active plugins
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Plugin"
+
+  /api/plugins/{slug}:
+    get:
+      tags: [Plugins]
+      operationId: getPluginDetails
+      summary: Get details of a specific plugin
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PluginSlug"
+      responses:
+        "200":
+          description: Plugin details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Plugin"
+    patch:
+      tags: [Plugins]
+      operationId: updatePluginConfig
+      summary: Update configuration for an active plugin
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PluginSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PluginConfigUpdateRequest"
+      responses:
+        "200":
+          description: Plugin updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Plugin"
+
+  /api/plugins/{slug}/activate:
+    post:
+      tags: [Plugins]
+      operationId: activatePlugin
+      summary: Activate a plugin for the cooperative
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PluginSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PluginConfigUpdateRequest"
+      responses:
+        "200":
+          description: Plugin activated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Plugin"
+        "409":
+          description: Plugin already active
+
+  /api/plugins/{slug}/deactivate:
+    post:
+      tags: [Plugins]
+      operationId: deactivatePlugin
+      summary: Deactivate a plugin for the cooperative
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PluginSlug"
+      responses:
+        "200":
+          description: Plugin deactivated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Plugin"
+
+  # ════════════════════════════════════════════
+  # ONBOARDING (self-service)
+  # ════════════════════════════════════════════
+
+  /api/onboarding/register:
+    post:
+      tags: [Onboarding]
+      operationId: registerCooperative
+      summary: Self-register a new cooperative
+      description: |
+        Public endpoint for cooperative self-registration.
+
+        This triggers the full onboarding flow (schema creation, migrations,
+        initial admin) but the tenant is created with `status: 'pending'`.
+        The cooperative cannot operate until a platform admin activates it
+        via `PATCH /api/admin/tenants/{id}`.
+
+        The founding chairman receives an admin email
+        (`chairman@{subdomain}.cooplon.com`) and can set their password
+        after the cooperative is activated.
+
+        No authentication required — this is a public registration endpoint.
+        Wrong. Payment auth is required.
+        TODO: Required that the admin has paid our fee on behalf of their cooperative.
+        If it happens want usury feature and aren't a fit for us, we simply return their money.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CooperativeRegistrationRequest"
+      responses:
+        "201":
+          description: Cooperative registered (pending activation)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/CooperativeRegistrationResponse"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "409":
+          description: Subdomain already taken
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: SUBDOMAIN_TAKEN
+                  message: A cooperative with this subdomain already exists.
+
+  # ════════════════════════════════════════════
+  # PLATFORM ADMIN
+  # ════════════════════════════════════════════
+  /api/platform/members:
+    get:
+      tags: [Platform Admin]
+      operationId: listPlatformMembers
+      summary: List members for a specific cooperative
+      description: Returns a paginated list of all members within a specific cooperative. Platform admin only.
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: List of all members
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Member"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/platform/plugins:
+    get:
+      tags: [Platform Admin, Plugins]
+      operationId: listAllPlatformPlugins
+      summary: List all plugins on the platform
+      description: Returns the global plugin registry (all defined policy plugins). Platform admin only.
+      security:
+        - platformAuth: []
+      responses:
+        "200":
+          description: List of plugins
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Plugin"
+
+  /api/platform/plugins/{slug}:
+    get:
+      tags: [Platform Admin, Plugins]
+      operationId: getPlatformPlugin
+      summary: Get details of a platform plugin
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PluginSlug"
+      responses:
+        "200":
+          description: Plugin details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Plugin"
+
+  /api/platform/tenant/plugins/active:
+    get:
+      tags: [Platform Admin, Plugins]
+      operationId: listActiveTenantPluginsProxy
+      summary: List active plugins for a specific cooperative
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: Active plugins
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Plugin"
+
+  /api/platform/tenant/plugins/{slug}:
+    get:
+      tags: [Platform Admin, Plugins]
+      operationId: getTenantPluginProxy
+      summary: Get details of a specific plugin for a cooperative
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PluginSlug"
+      responses:
+        "200":
+          description: Plugin details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Plugin"
+    patch:
+      tags: [Platform Admin, Plugins]
+      operationId: updateTenantPluginConfigProxy
+      summary: Update configuration for an active plugin (Proxy)
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PluginSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PluginConfigUpdateRequest"
+      responses:
+        "200":
+          description: Plugin updated
+
+  /api/platform/tenant/plugins/{slug}/activate:
+    post:
+      tags: [Platform Admin, Plugins]
+      operationId: activateTenantPluginProxy
+      summary: Activate a plugin for a cooperative (Proxy)
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PluginSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PluginConfigUpdateRequest"
+      responses:
+        "200":
+          description: Plugin activated
+
+  /api/platform/tenant/plugins/{slug}/deactivate:
+    post:
+      tags: [Platform Admin, Plugins]
+      operationId: deactivateTenantPluginProxy
+      summary: Deactivate a plugin for a cooperative (Proxy)
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PluginSlug"
+      responses:
+        "200":
+          description: Plugin deactivated
+
+  /api/admin/tenants:
+    post:
+      tags: [Platform Admin]
+      operationId: onboardTenant
+      summary: Onboard a new cooperative
+      description: |
+        Creates a new tenant (cooperative) on the platform.
+
+        This triggers the full onboarding flow:
+        1. Creates the tenant record in public.tenants
+        2. Creates the PostgreSQL schema (tenant_{subdomain})
+        3. Runs all tenant migrations
+        4. Creates the initial chairman admin member
+        5. Creates the admin_members record with a null password
+
+        Platform admin auth only.
+      security:
+        - platformAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TenantOnboardingRequest"
+      responses:
+        "201":
+          description: Cooperative onboarded successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/TenantOnboardingResponse"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "409":
+          description: Subdomain already taken
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: SUBDOMAIN_TAKEN
+                  message: A cooperative with this subdomain already exists.
+
+    get:
+      tags: [Platform Admin]
+      operationId: listTenants
+      summary: List all cooperatives
+      description: Returns a paginated list of all tenants on the platform.
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [active, pending, inactive, suspended]
+      responses:
+        "200":
+          description: List of cooperatives
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Tenant"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/admin/tenants/{id}:
+    get:
+      tags: [Platform Admin]
+      operationId: getTenant
+      summary: Get cooperative details
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+      responses:
+        "200":
+          description: Cooperative details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Tenant"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+    patch:
+      tags: [Platform Admin]
+      operationId: updateTenant
+      summary: Update cooperative details or activate a pending tenant
+      description: |
+        Updates tenant fields. The primary use case is activating a self-registered
+        cooperative by setting `status` from `pending` to `active`.
+
+        Can also be used to suspend or update other tenant fields.
+        Platform admin auth only.
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Fields to update. All fields are optional.
+              properties:
+                name:
+                  type: string
+                status:
+                  type: string
+                  enum: [active, pending, inactive, suspended]
+                  description: >
+                    Set to 'active' to activate a pending cooperative.
+                    Set to 'suspended' to suspend an active cooperative.
+                paystackRcp:
+                  type: string
+                  description: Paystack transfer recipient code
+      responses:
+        "200":
+          description: Tenant updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Tenant"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  /api/admin/tenants/{id}/plugins:
+    get:
+      tags: [Platform Admin]
+      operationId: listPluginsForTenant
+      summary: List plugins for a specific tenant
+      description: |
+        Returns all plugins activated for the specified cooperative,
+        including their configuration. Platform admin auth only.
+
+        Unlike `GET /api/plugins` (which is tenant-scoped), this endpoint
+        allows platform admins to inspect any tenant's plugin setup.
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+      responses:
+        "200":
+          description: Plugins for the tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Plugin"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+    post:
+      tags: [Platform Admin]
+      operationId: activatePluginForTenant
+      summary: Activate a plugin for a tenant
+      description: |
+        Activates a plugin for the specified cooperative with the given configuration.
+
+        Config is validated against the plugin's config_schema before saving.
+        The change is recorded in public.policy_changes.
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PluginActivationRequest"
+      responses:
+        "201":
+          description: Plugin activated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Plugin"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "404":
+          description: Tenant or plugin not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Plugin already activated for this tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: PLUGIN_ALREADY_ACTIVE
+                  message: This plugin is already activated for this cooperative.
+
+  /api/admin/tenants/{id}/plugins/{slug}:
+    patch:
+      tags: [Platform Admin]
+      operationId: updatePluginConfigForTenant
+      summary: Update plugin config for a tenant
+      description: |
+        Replaces the configuration for an already-activated plugin.
+        Config is validated against the plugin's config_schema before saving.
+        The change is recorded in public.policy_changes with before/after values.
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - $ref: "#/components/parameters/PluginSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PluginConfigUpdateRequest"
+      responses:
+        "200":
+          description: Plugin config updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Plugin"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+    delete:
+      tags: [Platform Admin]
+      operationId: disablePluginForTenant
+      summary: Disable a plugin for a tenant
+      description: |
+        Sets is_enabled to false for the plugin on this tenant.
+        The plugin record is retained — this is not a hard delete.
+        The change is recorded in public.policy_changes.
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - $ref: "#/components/parameters/PluginSlug"
+      responses:
+        "200":
+          description: Plugin disabled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Plugin has been disabled for this cooperative.
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  # ════════════════════════════════════════════
+  # WEBHOOKS
+  # ════════════════════════════════════════════
+
+  /webhooks/paystack/5c34b1041f6a6ece538925e80b04bc48:
+    post:
+      tags: [Webhooks]
+      operationId: handlePaystackWebhook
+      summary: Paystack payment webhook
+      description: |
+        Receives payment event notifications from Paystack.
+
+        **Security:** Every request must include a valid `x-paystack-signature`
+        header. The backend verifies the HMAC-SHA512 signature using
+        `PAYSTACK_SECRET_KEY` before processing any event. Requests with invalid
+        or missing signatures are rejected with 401.
+
+        **Handled events:**
+        - `charge.success` — A payment was received on a member's virtual account.
+          The backend identifies the member by matching the virtual account number,
+          posts a contribution record, and fires the `afterContributionPosted` hook.
+
+        **Unhandled events:** The endpoint returns 200 for all events to prevent
+        Paystack from retrying. Unrecognised event types are logged and ignored.
+
+        **Idempotency:** The payment reference is checked for duplicates before
+        posting a contribution. Duplicate webhooks for the same reference are
+        acknowledged and ignored.
+      parameters:
+        - name: x-paystack-signature
+          in: header
+          required: true
+          schema:
+            type: string
+          description: HMAC-SHA512 signature of the raw request body using PAYSTACK_SECRET_KEY
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Paystack event payload. Shape varies by event type.
+              required: [event, data]
+              properties:
+                event:
+                  type: string
+                  example: charge.success
+                data:
+                  type: object
+                  additionalProperties: true
+                  description: Event-specific data from Paystack
+      responses:
+        "200":
+          description: Webhook received and acknowledged
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Webhook received.
+        "401":
+          description: Invalid or missing Paystack signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: INVALID_WEBHOOK_SIGNATURE
+                  message: Webhook signature verification failed.
