@@ -667,6 +667,28 @@ components:
               type: string
               example: Ahmed Hassan
 
+    # ── Repayment Request ─────────────────────────
+    CreateRepaymentRequest:
+      type: object
+      required: [loanId, amountPaid, paymentReference]
+      properties:
+        loanId:
+          type: string
+          format: uuid
+          description: UUID of the loan being repaid
+        amountPaid:
+          type: number
+          minimum: 1
+          maximum: 100000000
+          description: Amount paid by the member
+          example: 5000
+        paymentReference:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Unique reference for this payment (for idempotency)
+          example: manual_repayment_2025_01_15_001
+
     LoanRejectionRequest:
       type: object
       required: [reason]
@@ -676,7 +698,6 @@ components:
           minLength: 5
           description: Admin-provided reason for rejection, visible to the member
           example: Insufficient contribution history
-
     # ── Repayment ────────────────────────────────
     Repayment:
       type: object
@@ -1840,6 +1861,58 @@ paths:
   # ════════════════════════════════════════════
 
   /api/repayments:
+    post:
+      tags: [Repayments]
+      operationId: createRepayment
+      summary: Record manual repayment
+      description: |
+        Records a manual repayment made in person by a member.
+        
+        Admin-only endpoint for recording repayments made outside the virtual account flow.
+        This bypasses Paystack and directly records the repayment against a disbursed loan.
+        
+        The repayment is recorded atomically with a transaction log entry.
+      security:
+        - adminAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRepaymentRequest"
+      responses:
+        "201":
+          description: Repayment recorded successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Repayment"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "409":
+          description: Loan not in disbursed status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: LOAN_NOT_DISBURSED
+                  message: Only disbursed loans can accept repayments.
+    
     get:
       tags: [Repayments]
       operationId: listRepayments
@@ -1882,7 +1955,6 @@ paths:
                     $ref: "#/components/schemas/Pagination"
         "401":
           $ref: "#/components/responses/401Unauthorized"
-
   /api/repayments/{id}:
     get:
       tags: [Repayments]
