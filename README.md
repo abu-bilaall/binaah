@@ -1,4 +1,4 @@
-# Cooplon
+# Binaah (formerly Cooplon)
 
 > **The API docs for a multi-tenant cooperative management platform designed for halal cooperatives in Nigeria.**
 
@@ -7,15 +7,15 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://postgresql.org/)
 [![Drizzle ORM](https://img.shields.io/badge/Drizzle-ORM-C5F74F?logo=drizzle&logoColor=black)](https://orm.drizzle.team/)
 [![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539?logo=openapiinitiative&logoColor=white)](./openapi.yaml)
-[![API Docs](https://img.shields.io/badge/API-docs-6366f1?logo=swagger&logoColor=white)](https://abu-bilaal.github.io/cooplon)
-[![Status](https://img.shields.io/badge/status-actively%20in%20development-orange)](https://github.com/abu-bilaal/cooplon)
+[![API Docs](https://img.shields.io/badge/API-docs-6366f1?logo=swagger&logoColor=white)](https://abu-bilaal.github.io/binaah)
+[![Frontend](https://img.shields.io/badge/Frontend-live-0070f3?logo=vercel&logoColor=white)](https://binaah.vercel.app)
+[![Status](https://img.shields.io/badge/status-actively%20in%20development-orange)](https://github.com/abu-bilaal/binaah)
 
 ---
 
 ## Description
 
-Cooplon is a multi-tenant cooperative management platform designed for Halal cooperatives in Nigeria. Most Nigerian cooperatives still run on pen and paper ledgers, making contribution tracking, loan management, and member oversight error-prone and difficult to scale as membership grows. The existing digital solutions aren't designed for their context or price point.
-
+Binaah is a multi-tenant cooperative management platform designed for Halal cooperatives in Nigeria. Most Nigerian cooperatives still run on pen and paper ledgers, making contribution tracking, loan management, and member oversight error-prone and difficult to scale as membership grows. The existing digital solutions aren't designed for their context or price point.
 
 ---
 
@@ -25,7 +25,7 @@ I was approached by a friend to help build the backend for a cooperative managem
 
 So here we are.
 
-My friend and I are actively working to bring this to market, which is why the source code isn't public. What is public is the OpenAPI specification: a full documentation of the API's endpoints, request/response shapes, and authentication requirements. This gives a clear picture of the system's scope and design.
+My friend and I are actively working to bring this to market. The **frontend is now live** at [https://binaah.vercel.app](https://binaah.vercel.app). What is public is the OpenAPI specification: a full documentation of the API's endpoints, request/response shapes, and authentication requirements. This gives a clear picture of the system's scope and design.
 
 ---
 
@@ -33,45 +33,29 @@ My friend and I are actively working to bring this to market, which is why the s
 
 The full API specification is documented in [`openapi.yaml`](./docs/openapi.yaml) (OpenAPI 3.1).
 
-**[→ View Interactive API Docs](https://abu-bilaal.github.io/cooplon)**
+**[→ View Interactive API Docs](https://abu-bilaal.github.io/binaah)**
 
-The documentation covers authentication flows, the policy plugin activation lifecycle, tenant onboarding, and loans state managemet. No server setup required, you can browse it directly in your browser.
+**[→ Try the Frontend](https://binaah.vercel.app)**
+
+The documentation covers authentication flows, the policy engine (vocabulary, rules, rule change history), tenant onboarding, loans state management, virtual accounts, and more. No server setup required, you can browse it directly in your browser.
+
+---
+
+## Key Features (v1)
+
+- **Multi-tenant architecture** — Each cooperative is an isolated PostgreSQL schema
+- **Three auth contexts** — Members, cooperative admins, and platform staff
+- **Policy engine** — Declarative rules at evaluation points (`loan.approval.requested`, `membership.activation.requested`, etc.) with vocabulary items (loan products, contribution schemes, membership tiers)
+- **Halal-compliant** — Interest-free loans only; profit-sharing as the permissible alternative
+- **Virtual accounts** — Paystack-powered dedicated virtual accounts per member for contributions
+- **Loan lifecycle** — Application → policy-gated approval → manual disbursement → repayment tracking
+- **Audit trail** — Policy change history, loan policy snapshots at approval, transaction logs
 
 ---
 
 ## Usage
 
-**🚧 Active Development** — This project is under active development.  When its v1 is ready, I'll provide an interactive front-facing application where you'll able to take the platform for a full spin. **Stay tuned.**
-
----
-
-## Contributing
-### Prerequisites
-- Node.js 22+
-- PostgreSQL 16+
-
-### Steps
-
-```bash
-# 1. Install dependencies
-npm install
-
-# 2. Configure environment
-cp .env.example .env
-# Edit .env with your local Postgres connection string
-
-# 3. Run public schema migrations
-npm run db:migrate:public
-
-# 4. Seed development data
-npm run db:seed:dev
-
-# 5. Start the server
-npm run dev
-```
-
-The dev server starts at `http://localhost:3000`.  
-Swagger UI is at `http://localhost:3000/api/docs`.
+**🚧 Active Development** — This project is under active development. The frontend at [https://binaah.vercel.app](https://binaah.vercel.app) is the current interface. The API spec here is the source of truth for backend capabilities.
 
 ---
 
@@ -92,8 +76,12 @@ Swagger UI is at `http://localhost:3000/api/docs`.
 ---
 
 ## Deep Dives (coming soon)
+
 - → *Deep dive 00: [Case Study — Multi-Tenant PostgreSQL Architecture](#)* (coming soon)
-- → *Deep dive 01: [Case Study — Plugin Engine Design](#)* (coming soon)
+- → *Deep dive 01: [Case Study — Policy Engine Design](#)* (coming soon)
+
+---
 
 ## Contact
+
 If you'd like to give me feedback or get in touch with me, you can hit me on X at [abu_bilaall](https://x.com/abu_bilaall). Thank you.
