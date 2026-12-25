@@ -2,14 +2,14 @@
 
 > **The API docs for a multi-tenant cooperative management platform designed for halal cooperatives in Nigeria.**
 
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-22.x-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://postgresql.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-database-4169E1?logo=postgresql&logoColor=white)](https://postgresql.org/)
 [![Drizzle ORM](https://img.shields.io/badge/Drizzle-ORM-C5F74F?logo=drizzle&logoColor=black)](https://orm.drizzle.team/)
-[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539?logo=openapiinitiative&logoColor=white)](./openapi.yaml)
-[![API Docs](https://img.shields.io/badge/API-docs-6366f1?logo=swagger&logoColor=white)](https://abu-bilaal.github.io/binaah)
+[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539?logo=openapiinitiative&logoColor=white)](./docs/openapi.yaml)
+[![API Docs](https://img.shields.io/badge/API-docs-6366f1?logo=swagger&logoColor=white)](https://abu-bilaall.github.io/binaah)
 [![Frontend](https://img.shields.io/badge/Frontend-live-0070f3?logo=vercel&logoColor=white)](https://binaah.vercel.app)
-[![Status](https://img.shields.io/badge/status-actively%20in%20development-orange)](https://github.com/abu-bilaal/binaah)
+[![Status](https://img.shields.io/badge/status-actively%20in%20development-orange)](https://github.com/abu-bilaall/binaah)
 
 ---
 
@@ -33,23 +33,37 @@ My friend and I are actively working to bring this to market. The **frontend is 
 
 The full API specification is documented in [`openapi.yaml`](./docs/openapi.yaml) (OpenAPI 3.1).
 
-**[→ View Interactive API Docs](https://abu-bilaal.github.io/binaah)**
+**[→ View Interactive API Docs](https://abu-bilaall.github.io/binaah)**
 
 **[→ Try the Frontend](https://binaah.vercel.app)**
 
-The documentation covers authentication flows, the policy engine (vocabulary, rules, rule change history), tenant onboarding, loans state management, virtual accounts, and more. No server setup required, you can browse it directly in your browser.
+The documentation covers sign-in, registering a co-op, joining as a member, bylaws, officers and their sign-offs, loans and repayments, virtual accounts, subscriptions, the policy engine, and more. No server setup required, you can browse it directly in your browser.
 
 ---
 
 ## Key Features (v1)
 
+**For the co-op**
+
+- **Self-service registration** — A co-op registers online and opens once Paystack confirms its first year's payment. It pays for the number of members it has, and can pay for more during the year
+- **Bylaws** — Officers answer a questionnaire about how their co-op saves, lends and admits members. They can try the answers on a made-up member before signing, and signing turns them into the co-op's live rules
+- **Two-person control** — Where a co-op has two or more active officers, new bylaws, new officers, role changes and the co-op's bank account all wait for a second officer to confirm
+
+**For members**
+
+- **Joining step by step** — Members join by invite, then see what is left to do: details, documents, guarantors, a referrer or fees, depending on what their co-op asks for
+- **Virtual accounts** — Each member gets a dedicated Paystack account number to pay into, once their identity is confirmed
+- **Loans** — Members see the repayment schedule, the most they can borrow, and every reason they would be refused before they apply. Officers sign off as many times as the loan product requires, then pay the loan out by bank transfer outside the platform
+- **Repayments** — Co-ops choose whether a member's transfer clears their loan first, or only what is due, with the rest going to savings
+
+**Under the hood**
+
 - **Multi-tenant architecture** — Each cooperative is an isolated PostgreSQL schema
-- **Three auth contexts** — Members, cooperative admins, and platform staff
-- **Policy engine** — Declarative rules at evaluation points (`loan.approval.requested`, `membership.activation.requested`, etc.) with vocabulary items (loan products, contribution schemes, membership tiers)
-- **Halal-compliant** — Interest-free loans only; profit-sharing as the permissible alternative
-- **Virtual accounts** — Paystack-powered dedicated virtual accounts per member for contributions
-- **Loan lifecycle** — Application → policy-gated approval → manual disbursement → repayment tracking
-- **Audit trail** — Policy change history, loan policy snapshots at approval, transaction logs
+- **Three auth contexts** — Members, officers, and platform staff. Platform staff cannot open a co-op's loans, contributions or transactions
+- **Policy engine** — Rules run at evaluation points (`loan.approval.requested`, `membership.activation.requested`, etc.), and a refusal lists every unmet reason at once
+- **Double-entry ledger** — Every movement of money is posted as a balanced journal entry, in the same database transaction as the payment it records
+- **Audit trail** — Rule change history, the terms each loan was approved on, transaction logs, and a record of changes made by platform staff
+- **Halal by design** — Loans are interest-free. Profit-sharing, the permissible alternative, is planned but not built yet
 
 ---
 
@@ -64,12 +78,13 @@ The documentation covers authentication flows, the policy engine (vocabulary, ru
 | Layer | Choice | Why |
 |---|---|---|
 | Runtime | Node.js 22 (LTS) | Stable, widely supported |
-| Language | TypeScript (strict mode) | Type safety across the full codebase |
-| Framework | Express.js | Minimal, composable, well-understood |
+| Language | TypeScript 6 (strict mode) | Type safety across the full codebase |
+| Framework | Express 5 | Minimal, composable, well-understood |
 | ORM | Drizzle ORM | Type-safe queries, schema-first, migration-aware |
-| Database | PostgreSQL 16 | JSONB, schema isolation, beast at scale |
+| Database | PostgreSQL | JSONB, schema isolation, beast at scale |
 | Validation | Zod | Runtime schema validation with TypeScript inference |
 | Auth | JWT + Refresh Tokens | Stateless access tokens, multi-device session support |
+| Payments | Paystack | Dedicated virtual accounts, identity checks, subscription payments |
 | Linter | Biome | Fast, opinionated, no config sprawl |
 | Testing | Vitest + Fast-check + Supertest | Unit + PBT + functional HTTP integration tests |
 

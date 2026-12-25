@@ -23,7 +23,7 @@ info:
     | Context | Who | How |
     |---|---|---|
     | `memberAuth` | Cooperative members | JWT issued on `POST /api/auth/member/login` |
-    | `adminAuth` | Cooperative admin members | JWT issued on `POST /api/auth/admin/login` |
+    | `officerAuth` | Officers | JWT issued on `POST /api/auth/officer/login` |
     | `platformAuth` | Cooplon platform staff | JWT issued on `POST /api/auth/platform/login` |
 
     Pass the token as: `Authorization: Bearer <token>`
@@ -62,12 +62,20 @@ tags:
     description: Cooperative member management
   - name: Contributions
     description: Member contribution records
+  - name: Bylaws
+    description: A co-op's onboarding answers, and the signing that makes them live
+  - name: Officers
+    description: Members who act as the co-op's admins, with roles the co-op names
   - name: Loans
     description: Loan applications and lifecycle management
   - name: Repayments
     description: Loan repayment records
   - name: Virtual Accounts
     description: Paystack virtual accounts assigned to members
+  - name: Payment Set-up
+    description: The bank account a co-op is paid into, given by one officer and confirmed by someone else
+  - name: Subscription
+    description: How many members the co-op has paid for, and paying for more
   - name: Transactions
     description: Read-only transaction log (admin)
   - name: Policy
@@ -88,11 +96,11 @@ components:
       bearerFormat: JWT
       description: JWT issued to cooperative members on login
 
-    adminAuth:
+    officerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: JWT issued to cooperative admin members on login
+      description: JWT issued to officers on login
 
     platformAuth:
       type: http
@@ -159,16 +167,6 @@ components:
         type: string
         format: uuid
       description: Tenant UUID
-
-    PluginSlug:
-      name: slug
-      in: path
-      required: true
-      schema:
-        type: string
-        example: loan:guarantor
-      description: Plugin slug (namespaced, e.g. loan:guarantor)
-
     PageParam:
       name: page
       in: query
@@ -264,10 +262,34 @@ components:
                     type: string
 
     # ── Member ───────────────────────────────────
+    PlatformMember:
+      type: object
+      required: [id, firstName, lastName, phoneNumber, status, role, approvedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+        lastName:
+          type: string
+        phoneNumber:
+          type: string
+        status:
+          $ref: "#/components/schemas/Member/properties/status"
+        role:
+          $ref: "#/components/schemas/Member/properties/role"
+        approvedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: When they joined. Null until an officer approves them.
+
     Member:
       type: object
       required:
-        [id, firstName, lastName, email, phoneNumber, isAdmin, role, status, kycData, paystackCustomerCode, identityVerified, dateOfBirth, referredByMemberId, membershipTierId, createdAt, updatedAt, deletedAt, lastActive]
+        [id, firstName, lastName, email, phoneNumber, isAdmin, role, status, kycData, paystackCustomerCode, identityVerified, identityCheckFailedAt, dateOfBirth, referredByMemberId, membershipTierId, approvedAt, inviteId, createdAt, updatedAt, deletedAt, lastActive]
       properties:
         id:
           type: string
@@ -314,6 +336,12 @@ components:
           description: Paystack customer code once identity validation has been submitted for this member.
         identityVerified:
           type: boolean
+        identityCheckFailedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: When Paystack last couldn't confirm their details. Null once it confirms them, so it can be set while a newer check is running.
         dateOfBirth:
           type:
             - string
@@ -330,6 +358,18 @@ components:
             - "null"
           format: uuid
           description: The member's explicitly assigned membership tier (a vocabulary item id), or null when no tier was assigned by hand.
+        approvedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: When they were first approved. Null for someone who never was, or who was removed and brought back and waits to be approved again.
+        inviteId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: The invite the member signed up with
         createdAt:
           type:
             - string
@@ -352,9 +392,29 @@ components:
             - "null"
           format: date-time
 
+    Invite:
+      type: object
+      required: [id, code, maxUses, useCount, expiresAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: 9f2c41ab07
+        maxUses:
+          type: integer
+          description: How many people may sign up with it
+        useCount:
+          type: integer
+          description: How many have
+        expiresAt:
+          type: string
+          format: date-time
+
     MemberRegistrationRequest:
       type: object
-      required: [firstName, lastName, phoneNumber, password, otp]
+      required: [firstName, lastName, phoneNumber, password, inviteCode]
       properties:
         firstName:
           type: string
@@ -380,10 +440,12 @@ components:
           type: string
           format: password
           minLength: 8
-        otp:
-          type: number
-          description: One-time password provided by the cooperative admin for registration
-          example: 123456
+        inviteCode:
+          type: string
+          minLength: 1
+          maxLength: 10
+          description: The code from the invite link an officer sent (`POST /api/invites`)
+          example: 9f2c41ab07
         kycData:
           type: object
           additionalProperties: true
@@ -435,17 +497,20 @@ components:
           type: string
           minLength: 1
           maxLength: 20
-          description: Member-only.
+          description: Member-only. The number they sign in with. Changing it needs `currentPassword`.
         password:
           type: string
           format: password
           minLength: 8
-          description: Member-only.
-        isAdmin:
-          type: boolean
-          description: Admin-only. Promotes or demotes a member's admin status.
+          description: Member-only. The new password. Send it with `currentPassword`.
+        currentPassword:
+          type: string
+          format: password
+          minLength: 1
+          description: Member-only. Needed to change `password` or `phoneNumber`.
         role:
           type: string
+          minLength: 1
           maxLength: 50
           description: Admin-only. Sets the member's named role.
         status:
@@ -458,7 +523,168 @@ components:
             membership policy. `pending_kyc` reverses a rejected approval.
         kycData:
           type: object
-          description: Member-only. Cooperative-specific KYC information.
+          description: |
+            Member-only. The details this cooperative asks for, by name (see
+            `GET /api/member/{id}/joining`). It replaces what was there, so send
+            all of them.
+
+    JoiningProgress:
+      type: object
+      required: [left, toReview, ready]
+      properties:
+        left:
+          type: integer
+          description: Things the member still has to do, a rejected document included.
+        toReview:
+          type: integer
+          description: Documents an officer still has to accept or reject.
+        ready:
+          type: boolean
+          description: |
+            Nothing is left for the member or the officers, so they can be
+            approved. Also false when this cooperative added a rule the steps do
+            not cover; approving then says what it needs.
+
+    Joining:
+      description: What this cooperative asks of a member before approving them, in steps.
+      allOf:
+        - $ref: "#/components/schemas/JoiningProgress"
+        - type: object
+          required: [memberStatus, nextStep, steps]
+          properties:
+            memberStatus:
+              type:
+                - string
+                - "null"
+              description: The member's status. They are joining while it is `pending_kyc`.
+            nextStep:
+              type:
+                - string
+                - "null"
+              enum: [details, documents, people, fees, null]
+              description: The first step with something left for the member.
+            steps:
+              type: array
+              description: Only the steps this cooperative asks for, in order.
+              items:
+                type: object
+                required: [id, title, status, items]
+                properties:
+                  id:
+                    type: string
+                    enum: [details, documents, people, fees]
+                  title:
+                    type: string
+                  status:
+                    type: string
+                    enum: [to_do, waiting, done]
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/JoiningItem"
+
+    JoiningItem:
+      type: object
+      required: [id, label, status]
+      description: |
+        One thing asked for. `to_do` and `rejected` are for the member to do,
+        `waiting` for an officer. The other fields depend on the step.
+      properties:
+        id:
+          type: string
+          description: |
+            In `details`, the name to save it under in `kycData`. In `documents`,
+            the `docType` to send. Otherwise `guarantors`, `referrer`,
+            `membership_fee` or `annual_subscription`.
+        label:
+          type: string
+        status:
+          type: string
+          enum: [to_do, rejected, waiting, done]
+        value:
+          description: "`details` only. What the member filled in, or null."
+        documentId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: "`documents` only. For opening, accepting or rejecting it."
+        uploadedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: "`documents` only."
+        rejectionReason:
+          type:
+            - string
+            - "null"
+          description: "`documents` only."
+        needed:
+          type: integer
+          description: "`guarantors` only. How many active members must vouch for them."
+        given:
+          type: array
+          description: "`guarantors` only."
+          items:
+            type: object
+            required: [name, address, phoneNumber, email, isMember]
+            properties:
+              name:
+                type: string
+              address:
+                type: string
+              phoneNumber:
+                type: string
+              email:
+                type:
+                  - string
+                  - "null"
+              isMember:
+                type: boolean
+                description: Whether they are an active member of this cooperative. Only those count.
+        referrer:
+          type:
+            - object
+            - "null"
+          description: "`referrer` only. Only officers see the name."
+          required: [phoneNumber]
+          properties:
+            firstName:
+              type: string
+            lastName:
+              type: string
+            phoneNumber:
+              type: string
+        amountKobo:
+          type: integer
+          description: "`fees` only. What the cooperative charges."
+        paidKobo:
+          type:
+            - integer
+            - "null"
+          description: "`fees` only. What an officer has recorded as paid."
+
+    JoiningMember:
+      allOf:
+        - $ref: "#/components/schemas/JoiningProgress"
+        - type: object
+          required: [id, firstName, lastName, phoneNumber, createdAt]
+          properties:
+            id:
+              type: string
+              format: uuid
+            firstName:
+              type: string
+            lastName:
+              type: string
+            phoneNumber:
+              type: string
+            createdAt:
+              type:
+                - string
+                - "null"
+              format: date-time
 
     MemberGuarantorRequest:
       type: object
@@ -531,20 +757,28 @@ components:
     MemberDocumentRequest:
       type: object
       additionalProperties: false
-      required: [docType, documentUrl]
+      required: [docType]
       description: |
+        Send `fileId` once the file is uploaded (see
+        `POST /api/member/{id}/documents/uploads`). `documentUrl` is taken only
+        while this server has no file storage. Send exactly one of the two.
+
         An upload starts with status `pending`; the uploader cannot set the
-        status or any review field. One document per type per member — a
-        repeat submission of a type is a 409.
+        status or any review field. One document per type per member: sending
+        a type again replaces the last one, unless that was accepted (409).
       properties:
         docType:
           type: string
           minLength: 1
           maxLength: 50
           example: national_id
+        fileId:
+          type: string
+          format: uuid
         documentUrl:
           type: string
-          minLength: 1
+          format: uri
+          pattern: "^https://"
           maxLength: 2048
           example: https://example.com/documents/national-id.pdf
 
@@ -561,7 +795,12 @@ components:
         docType:
           type: string
         documentUrl:
-          type: string
+          type:
+            - string
+            - "null"
+          description: |
+            Null for a file. Open either with
+            `GET /api/member/{id}/documents/{docId}/link`.
         status:
           type: string
           enum: [pending, accepted, rejected]
@@ -655,7 +894,7 @@ components:
             - string
             - "null"
           format: uuid
-          description: The cooperative admin who recorded the payment.
+          description: The officer who recorded the payment.
 
     # ── Contribution ─────────────────────────────
     Contribution:
@@ -682,7 +921,7 @@ components:
           type:
             - integer
             - "null"
-          description: Contribution scheme fee frozen at posting time, in kobo. Null means no scheme was in scope or it stated no fee — not a fee of zero.
+          description: Contribution scheme fee frozen at posting time, in kobo. Null means no scheme was in scope, it stated no fee, or this is the excess of a loan repayment and too small to be charged — not a fee of zero.
         schemeId:
           type:
             - string
@@ -704,6 +943,7 @@ components:
           type:
             - string
             - "null"
+          description: '"Excess from a loan repayment" when this is what a loan did not need from a payment'
         createdAt:
           type:
             - string
@@ -805,12 +1045,18 @@ components:
           type: string
           enum: [pending_validation]
           description: BVN validation submitted; the account is not yet active.
+        delayed:
+          type: boolean
+          description: >
+            True once the account has taken more than 10 minutes to open. Opening
+            it is tried again every hour, so the member has nothing to do. Only
+            on `GET /api/virtual-account`.
 
     # ── Loan ─────────────────────────────────────
     Loan:
       type: object
       required:
-        [id, memberId, amountKobo, reason, dueDate, installmentAmountKobo, installmentCount, repaymentCadence, durationMonths, firstRepaymentDueAt, finalRepaymentDueAt, policySnapshot, status, approvedBy, approvedAt, rejectedBy, rejectedAt, disbursedBy, disbursedAt, disbursementDetails, rejectionReason, createdAt]
+        [id, memberId, productId, amountKobo, reason, dueDate, installmentAmountKobo, installmentCount, repaymentCadence, durationMonths, firstRepaymentDueAt, finalRepaymentDueAt, takesEveryPayment, policySnapshot, status, approvedBy, approvedAt, rejectedBy, rejectedAt, disbursedBy, disbursedAt, disbursementDetails, rejectionReason, createdAt]
       properties:
         id:
           type: string
@@ -818,6 +1064,17 @@ components:
         memberId:
           type: string
           format: uuid
+        productId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: >
+            The loan product this loan is taken on (a `loan_product` vocabulary
+            item). The member picks it when applying, an admin may change it while
+            the loan is pending, and its terms are what the loan is assessed and
+            scheduled against. Null only for a loan recorded before products were
+            and a co-op with no default product.
         amountKobo:
           type: integer
           description: Loan principal in kobo
@@ -834,7 +1091,7 @@ components:
             The term the loan product states, in months — the co-op's promise
             ("13 months"). Frozen at approval and stored separately from
             `finalRepaymentDueAt` so a co-op reading a loan sees the term it
-            agreed to, not the day count the schedule was computed from.
+            agreed to, whatever the cadence it repays on.
             Null until the loan is approved.
           example: 13
         repaymentCadence:
@@ -851,15 +1108,25 @@ components:
             - string
             - "null"
           format: date-time
-          description: One cadence period after approval.
+          description: >
+            One cadence period after the money is sent (`disbursedAt`). Until
+            then it is an estimate, counted from approval.
         finalRepaymentDueAt:
           type:
             - string
             - "null"
           format: date-time
           description: >
-            Approval plus `durationMonths` × 30 days. A month is 30 days here by
-            design, so the date does not depend on which months the loan spans.
+            The last of `installmentCount` periods, counted from the day the
+            money is sent. Until then it is an estimate, counted from approval.
+            Monthly repayments fall on the same day of each month in Nigeria, or
+            on the last day of a month too short to have it.
+        takesEveryPayment:
+          type: boolean
+          description: >
+            The member is paying this loan off early, so it takes everything they
+            send once what is due is paid. Only matters where the bylaws'
+            `borrowing.repaymentOrder` is `installment_first`.
         installmentCount:
           type:
             - integer
@@ -883,29 +1150,15 @@ components:
             The contractual maturity, equal to `finalRepaymentDueAt`. Kept
             because existing reads and reports already point at it.
         policySnapshot:
-          type:
-            - array
-            - "null"
+          oneOf:
+            - $ref: "#/components/schemas/LoanPolicySnapshot"
+            - type: "null"
           description: >
-            Every rule that evaluated at approval, with the configuration it was
-            evaluated with — not a pointer to the rule, which may since have been
-            edited or deactivated. This is what makes a disputed loan answerable
-            after launch.
-          items:
-            type: object
-            properties:
-              checkSlug:
-                type: string
-                example: loan.terms
-              ruleId:
-                type: string
-                format: uuid
-              severity:
-                type: string
-                enum: [block, warn]
-              config:
-                type: object
-                additionalProperties: true
+            What the loan was decided on, frozen at approval: the product and the
+            member's category as they read that day, and every rule that
+            evaluated with the configuration it was evaluated with. A later edit
+            to the product, the category or a rule never changes it. Null until
+            the loan is approved.
         status:
           type: string
           enum: [pending, approved, rejected, disbursed, completed, defaulted]
@@ -930,7 +1183,7 @@ components:
             - string
             - "null"
           format: uuid
-          description: admin_members.id of the admin who approved the loan
+          description: officers.id of the officer who approved the loan
         approvedAt:
           type:
             - string
@@ -951,7 +1204,7 @@ components:
             - string
             - "null"
           format: uuid
-          description: admin_members.id of the admin who confirmed disbursement
+          description: officers.id of the officer who confirmed disbursement
         disbursedAt:
           type:
             - string
@@ -1004,8 +1257,8 @@ components:
       description: >
         **The applicant supplies no repayment terms.** `dueDate`,
         `installmentAmountKobo`, `installmentCount` and `paymentFrequency` are
-        resolved from the loan product at approval by the `loan.terms` policy
-        check and frozen onto the loan there. Sending one is a 400 naming the
+        produced by the loan product at approval and frozen onto the loan
+        there. Sending one is a 400 naming the
         field rather than a silently ignored key — a member who chose their own
         schedule is a cooperative that has promised nothing.
 
@@ -1018,9 +1271,16 @@ components:
           minimum: 1
           maximum: 10000000000
           example: 100000
+        productId:
+          type: string
+          format: uuid
+          description: >
+            The loan product to apply on, from `GET /api/loans/products`. Absent
+            means the co-op's default product. A product the co-op does not offer
+            (unknown or disabled) is 422 with `loan.product_unavailable`.
         reason:
           type: string
-          minLength: 10
+          minLength: 3
           maxLength: 1000
           example: Business expansion
         disbursementDetails:
@@ -1075,6 +1335,13 @@ components:
           maxLength: 255
           description: Unique reference for this payment (for idempotency)
           example: manual_repayment_2025_01_15_001
+        excessToContributions:
+          type: boolean
+          default: false
+          description: |
+            The officer confirmed that any part above what is left on the loan
+            goes to the member's contributions. Without it, such an amount is
+            refused with 422.
 
     LoanRejectionRequest:
       type: object
@@ -1177,6 +1444,444 @@ components:
             - string
             - "null"
 
+    VocabularyItemSnapshot:
+      type: object
+      required: [id, slug, name, attributes]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        attributes:
+          type: object
+          additionalProperties: true
+
+    EvaluatedRule:
+      type: object
+      required: [checkSlug, ruleId, severity, config]
+      properties:
+        checkSlug:
+          type: string
+          example: loan.guarantor_count
+        ruleId:
+          type: string
+          format: uuid
+        severity:
+          type: string
+          enum: [block, warn]
+        config:
+          type: object
+          additionalProperties: true
+
+    LoanPolicySnapshot:
+      type: object
+      required: [product, tier, rules]
+      properties:
+        product:
+          $ref: "#/components/schemas/VocabularyItemSnapshot"
+        tier:
+          oneOf:
+            - $ref: "#/components/schemas/VocabularyItemSnapshot"
+            - type: "null"
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/EvaluatedRule"
+
+    PolicyReason:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: loan.amount_above_cap
+        message:
+          type: string
+          example: This loan is worth ₦600,000.00; the most the Standard Loan lends is ₦500,000.00.
+
+    Officer:
+      type: object
+      description: A member who runs the co-op, with the role the co-op names.
+      required: [id, memberId, name, role, email, isActive, pendingChange]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The officer's admin id; what sign-offs and `approvedBy` refer to.
+        memberId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Aisha Bello
+        role:
+          type: string
+          description: The co-op's own name for the role, e.g. Chairman, Treasurer.
+          example: Treasurer
+        email:
+          type: string
+          example: treasurer@alnoor.cooplon.com
+        isActive:
+          type: boolean
+        pendingChange:
+          type: [object, "null"]
+          description: A change waiting for another officer to confirm it, or null.
+          required: [id, role, isActive, requestedById, requestedByName, requestedAt]
+          properties:
+            id:
+              type: string
+              format: uuid
+            role:
+              type: [string, "null"]
+              description: The role it will set; null leaves the role alone.
+            isActive:
+              type: [boolean, "null"]
+              description: Whether it will activate or deactivate the officer; null does neither.
+            requestedById:
+              type: string
+              format: uuid
+            requestedByName:
+              type: string
+            requestedAt:
+              type: string
+              format: date-time
+
+    LoanApprovals:
+      type: object
+      required: [required, roles, received, signoffs]
+      description: Where a loan stands on the sign-offs its product needs. On a pending loan, only sign-offs that still count.
+      properties:
+        required:
+          type: integer
+          description: Sign-offs the loan's product needs (1 when it states none).
+        roles:
+          type: array
+          items:
+            type: string
+          description: Roles that may sign; empty means any officer.
+        received:
+          type: integer
+        signoffs:
+          type: array
+          items:
+            type: object
+            required: [officerId, name, role, at]
+            properties:
+              officerId:
+                type: string
+                format: uuid
+              name:
+                type: string
+              role:
+                type: string
+                description: The officer's role when they signed.
+              at:
+                type: string
+                format: date-time
+
+    BylawAnswers:
+      type: object
+      additionalProperties: false
+      description: |
+        Every field has a default, so `{}` is a complete set of answers. Names
+        become slugs (lower-case, hyphenated) and must be unique per list.
+      properties:
+        saving:
+          type: object
+          additionalProperties: false
+          properties:
+            cadence:
+              type: string
+              enum: [weekly, bi-weekly, monthly]
+              default: monthly
+            minimumNaira:
+              type: integer
+              minimum: 0
+              default: 0
+            feeNaira:
+              type: integer
+              minimum: 0
+              default: 0
+        joining:
+          type: object
+          additionalProperties: false
+          properties:
+            membershipFeeNaira:
+              type: integer
+              minimum: 0
+            annualSubscriptionNaira:
+              type: integer
+              minimum: 0
+            details:
+              type: array
+              maxItems: 20
+              description: Details a new member must fill in, kept in their `kycData` under these names.
+              items:
+                type: string
+                minLength: 1
+                maxLength: 50
+            documents:
+              type: array
+              items:
+                type: string
+            guarantors:
+              type: integer
+              minimum: 0
+              maximum: 5
+            referrerRequired:
+              type: boolean
+            categories:
+              type: array
+              minItems: 1
+              maxItems: 10
+              items:
+                type: object
+                additionalProperties: false
+                required: [name]
+                properties:
+                  name:
+                    type: string
+                  canBorrow:
+                    type: boolean
+                    default: true
+                  probationDays:
+                    type: integer
+                    minimum: 0
+                    maximum: 730
+                    default: 0
+                  borrowDuringProbation:
+                    type: boolean
+                    default: false
+        borrowing:
+          type: object
+          additionalProperties: false
+          properties:
+            repaymentOrder:
+              type: string
+              enum: [loan_first, installment_first]
+              default: loan_first
+              description: >
+                What a member's transfer pays while they have a loan.
+                `loan_first` pays their loans off, oldest first.
+                `installment_first` pays what is due on every loan, missed
+                installments included, and the rest is a contribution. It covers
+                loans already given, from the next payment on.
+            products:
+              type: array
+              minItems: 1
+              maxItems: 10
+              items:
+                type: object
+                additionalProperties: false
+                required: [name, tenorMonths]
+                properties:
+                  name:
+                    type: string
+                  maxNaira:
+                    type: integer
+                    minimum: 1
+                  multipleOfSavings:
+                    type: number
+                    exclusiveMinimum: 0
+                  tenorMonths:
+                    type: integer
+                    minimum: 1
+                    maximum: 120
+                  cadence:
+                    type: string
+                    enum: [same_as_savings, weekly, bi-weekly, monthly]
+                    default: same_as_savings
+                  guarantors:
+                    type: integer
+                    minimum: 0
+                    maximum: 5
+                    default: 0
+                  maxActiveLoans:
+                    type: integer
+                    minimum: 1
+                    default: 1
+                  signoffs:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      required:
+                        type: integer
+                        minimum: 1
+                        maximum: 5
+                        default: 1
+                      roles:
+                        type: array
+                        items:
+                          type: string
+
+    Bylaws:
+      type: object
+      required: [status, version, answers, compiled, summary, warnings, signed, signedBy, signedAt, confirmedBy, pendingSignature]
+      properties:
+        status:
+          type: string
+          enum: [not_started, draft, signed]
+          description: "`draft` while the saved answers differ from what was last signed."
+        version:
+          type: string
+          description: Identifies these answers. Send it back when signing them.
+        answers:
+          $ref: "#/components/schemas/BylawAnswers"
+        compiled:
+          type: object
+          description: What signing would apply. `savingsScheme`, `categories` and `products` are vocabulary items (slug, name, attributes, isDefault); `joiningRules` are `{ checkSlug, config }` at `membership.activation.requested`.
+          properties:
+            savingsScheme:
+              type: object
+            categories:
+              type: array
+              items:
+                type: object
+            products:
+              type: array
+              items:
+                type: object
+            joiningRules:
+              type: array
+              items:
+                type: object
+        summary:
+          type: array
+          items:
+            type: object
+            required: [section, sentence]
+            properties:
+              section:
+                type: string
+                enum: [saving, joining, borrowing]
+              sentence:
+                type: string
+        warnings:
+          type: array
+          description: |
+            What to settle before signing. `bylaws.category_in_use` (members are
+            in a category the answers drop) stops the signing;
+            `bylaws.not_enough_officers` (a product needs sign-offs the co-op has
+            no officers for) and `bylaws.live_term_not_kept` (until the first
+            signing: a term the co-op runs on now that the answers cannot hold)
+            do not.
+          items:
+            $ref: "#/components/schemas/PolicyReason"
+        signed:
+          type: [object, "null"]
+          description: What was last signed. `signedBy`, `signedAt` and `confirmedBy` are about this, not the draft.
+          required: [answers, summary]
+          properties:
+            answers:
+              $ref: "#/components/schemas/BylawAnswers"
+            summary:
+              type: array
+              items:
+                type: object
+        signedBy:
+          type: object
+          nullable: true
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+        signedAt:
+          type: string
+          format: date-time
+          nullable: true
+        confirmedBy:
+          type: [object, "null"]
+          description: The other officer who confirmed the last signing; null when the co-op had only one.
+          properties:
+            name:
+              type: string
+            role:
+              type: string
+        pendingSignature:
+          type: [object, "null"]
+          description: A signature on this draft, waiting for another officer to confirm.
+          required: [id, officerId, name, role, at]
+          properties:
+            id:
+              type: string
+              format: uuid
+            officerId:
+              type: string
+              format: uuid
+            name:
+              type: string
+            role:
+              type: string
+            at:
+              type: string
+              format: date-time
+
+    LoanAssessment:
+      type: object
+      required: [product, tier, terms, limits, blockers, warnings]
+      description: >
+        The decision a pending loan would get if it were approved now. The loan
+        can be approved only when `blockers` is empty.
+      properties:
+        product:
+          $ref: "#/components/schemas/VocabularyItemSnapshot"
+        tier:
+          description: The member's category, or null when the co-op has none.
+          oneOf:
+            - $ref: "#/components/schemas/VocabularyItemSnapshot"
+            - type: "null"
+        terms:
+          description: >
+            The repayment schedule the loan would be frozen on; null when the
+            product cannot schedule it. Its dates are estimates: they are counted
+            again from the day the money is sent.
+          oneOf:
+            - type: object
+              required: [durationMonths, cadence, firstRepaymentDueAt, finalRepaymentDueAt, installmentCount, installmentAmountKobo]
+              properties:
+                durationMonths:
+                  type: integer
+                cadence:
+                  type: string
+                  enum: [weekly, bi-weekly, monthly]
+                firstRepaymentDueAt:
+                  type: string
+                  format: date-time
+                finalRepaymentDueAt:
+                  type: string
+                  format: date-time
+                installmentCount:
+                  type: integer
+                installmentAmountKobo:
+                  type: integer
+            - type: "null"
+        limits:
+          type: array
+          description: Every ceiling in force, the product's and the rules'. The lowest is what the member may borrow.
+          items:
+            type: object
+            required: [limitKobo, basis]
+            properties:
+              limitKobo:
+                type: integer
+              basis:
+                type: string
+                example: 2× net savings of ₦250,000.00
+        blockers:
+          type: array
+          description: Every reason the loan would be refused, the product's first, then the rules'.
+          items:
+            $ref: "#/components/schemas/PolicyReason"
+        warnings:
+          type: array
+          description: Advisory rules the loan does not meet; they do not block.
+          items:
+            $ref: "#/components/schemas/PolicyReason"
+
     VocabularyItem:
       type: object
       required: [id, kind, slug, name, attributes, isDefault, enabled, createdAt, updatedAt]
@@ -1208,64 +1913,6 @@ components:
             - string
             - "null"
           format: date-time
-
-    VocabularyItemInput:
-      type: object
-      additionalProperties: false
-      required: [kind, slug, name]
-      properties:
-        kind:
-          type: string
-          enum: [loan_product, contribution_scheme, membership_tier]
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 50
-          pattern: "^[a-z0-9_]+$"
-          example: savings
-        name:
-          type: string
-          minLength: 1
-          maxLength: 200
-          example: Savings
-        attributes:
-          type: object
-          additionalProperties: true
-          default: {}
-          description: Must satisfy the kind's platform envelope; validated in the service.
-        isDefault:
-          type: boolean
-
-    VocabularyItemUpdateInput:
-      type: object
-      additionalProperties: false
-      description: At least one field must be provided. Unknown fields are rejected.
-      properties:
-        name:
-          type: string
-          minLength: 1
-          maxLength: 200
-        attributes:
-          type: object
-          additionalProperties: true
-        isDefault:
-          type: boolean
-
-    VocabularyItemDeleteResponse:
-      type: object
-      required: [id, slug, cascadeCount, message]
-      properties:
-        id:
-          type: string
-          format: uuid
-        slug:
-          type: string
-        cascadeCount:
-          type: integer
-          description: How many policy rules scoped to this item were deleted with it.
-        message:
-          type: string
-          example: Deleted Standard Loan. 2 rule(s) were scoped to it and were deleted with it. Those policies are no longer enforced.
 
     PolicyRule:
       type: object
@@ -1401,7 +2048,7 @@ components:
           format: uuid
         changedByType:
           type: string
-          enum: [platform_admin, cooperative_admin]
+          enum: [platform_admin, officer]
         previousConfig:
           type:
             - object
@@ -1468,100 +2115,107 @@ components:
             - "null"
           format: date-time
 
-    TenantOnboardingRequest:
+    BankAccount:
       type: object
-      required: [name, subdomain, adminFirstName, adminLastName, adminPhone]
+      required: [bankCode, accountNumber]
+      additionalProperties: false
       properties:
-        name:
-          type: string
-          minLength: 2
-          maxLength: 255
-          example: Al-Noor Cooperative
-        subdomain:
-          type: string
-          minLength: 2
-          maxLength: 63
-          pattern: "^[a-z0-9][a-z0-9-]*[a-z0-9]$"
-          description: >
-            Lowercase alphanumeric with hyphens. Must be unique across the platform.
-            Becomes the cooperative's schema name (tenant_{subdomain}) and login subdomain.
-          example: alnoor
-        adminFirstName:
-          type: string
-          minLength: 1
-          maxLength: 50
-          example: Ahmed
-        adminLastName:
-          type: string
-          minLength: 1
-          maxLength: 50
-          example: Hassan
-        adminPhone:
-          type: string
-          minLength: 7
-          maxLength: 20
-          example: "+2348012345678"
-        adminTitle:
-          type: string
-          minLength: 1
-          maxLength: 100
-          description: Optional title for the cooperative admin (e.g., "Chairman", "Treasurer")
-
-    TenantOnboardingResponse:
-      type: object
-      required: [tenant, initialAdmin]
-      properties:
-        tenant:
-          $ref: "#/components/schemas/Tenant"
-        initialAdmin:
-          type: object
-          required: [email, note]
-          properties:
-            email:
-              type: string
-              format: email
-              description: Auto-generated admin email in the format chairman@{subdomain}.cooplon.com
-              example: chairman@alnoor.cooplon.com
-            note:
-              type: string
-              example: A platform admin must set this admin's initial password before they can log in.
-
-    TenantPaymentSetupRequest:
-      type: object
-      required: [tenantId, bankCode, accountNumber]
-      description: |
-        One-time setup of a tenant's Paystack subaccount and transaction split.
-        The tenant is named in the body, not by subdomain — this route has no
-        tenant resolution. Setting it up twice is a 409.
-      properties:
-        tenantId:
-          type: string
-          format: uuid
         bankCode:
           type: string
-          minLength: 3
+          pattern: "^[0-9A-Za-z]{3,10}$"
+          description: Paystack's code for the bank. Let people pick the bank by name.
           example: "035"
         accountNumber:
           type: string
           pattern: "^\\d{10}$"
-          minLength: 10
-          maxLength: 10
           example: "0123456789"
 
-    TenantPaymentSetupResponse:
+    PaymentSetupDecision:
       type: object
-      required: [subaccountCode, splitCode]
+      required: [setupId]
+      additionalProperties: false
       properties:
-        subaccountCode:
+        setupId:
           type: string
-          description: Paystack subaccount code created and stored on the tenant.
-        splitCode:
+          format: uuid
+          description: The `id` of the set-up the person was looking at.
+
+    PaymentSetup:
+      type: object
+      required: [id, bankCode, accountNumber, accountName, status, waitingFor, requestedById, requestedByName, requestedAt, decidedByType, decidedAt]
+      properties:
+        id:
           type: string
-          description: Paystack transaction split code created and stored on the tenant.
+          format: uuid
+        bankCode:
+          type: string
+          example: "035"
+        accountNumber:
+          type: string
+          example: "0123456789"
+        accountName:
+          type: string
+          description: As the bank holds it.
+          example: AL NOOR COOPERATIVE
+        status:
+          type: string
+          enum: [pending, confirmed, rejected]
+        waitingFor:
+          type: [string, "null"]
+          enum: [officer, operator, null]
+          description: Who has to confirm it, another officer or Cooplon's team. Null once it is decided.
+        requestedById:
+          type: string
+          format: uuid
+          description: The officer who gave it.
+        requestedByName:
+          type: string
+          example: Aisha Bello
+        requestedAt:
+          type: string
+          format: date-time
+        decidedByType:
+          type: [string, "null"]
+          enum: [officer, platform_admin, null]
+        decidedAt:
+          type: [string, "null"]
+          format: date-time
+
+    PaymentSetupStatus:
+      type: object
+      required: [isReady, setup]
+      properties:
+        isReady:
+          type: boolean
+          description: Whether members can be given account numbers to pay into.
+        setup:
+          description: Null when none was given. A co-op Cooplon set up before officers could has none, and is ready.
+          oneOf:
+            - $ref: "#/components/schemas/PaymentSetup"
+            - type: "null"
+
+    WaitingPaymentSetup:
+      allOf:
+        - $ref: "#/components/schemas/PaymentSetup"
+        - type: object
+          required: [tenant]
+          properties:
+            tenant:
+              type: object
+              required: [id, name, subdomain]
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                name:
+                  type: string
+                subdomain:
+                  type: string
 
     TenantUpdateRequest:
       type: object
-      description: At least one field must be provided. Setting status from pending to active activates the cooperative.
+      required: [reason]
+      description: A new name, a new status, or both, and why.
       properties:
         name:
           type: string
@@ -1570,12 +2224,19 @@ components:
         status:
           type: string
           enum: [active, pending, inactive, suspended]
+          description: Members and officers can only use a cooperative while it is active.
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 500
+          description: Saved with the change, and with who made it.
+          example: They asked us to correct the spelling of their name.
 
     # ── Auth ─────────────────────────────────────
-    AdminMember:
+    OfficerAccount:
       type: object
       required: [id, memberId, email, role, isActive, retired, createdAt, updatedAt, lastActive]
-      description: A cooperative admin_members record, without its password hash.
+      description: An `officers` record, without its password hash.
       properties:
         id:
           type: string
@@ -1620,14 +2281,11 @@ components:
           type: string
           format: email
         role:
-          type:
-            - string
-            - "null"
-          enum: [support-agent, super-admin, null]
+          type: string
+          enum: [operator, super-admin]
+          description: An operator does the everyday work. A super admin can also rename a cooperative or change its status.
         isActive:
-          type:
-            - boolean
-            - "null"
+          type: boolean
         lastActive:
           type:
             - string
@@ -1672,12 +2330,20 @@ components:
               description: |
                 Profile of the authenticated user. Shape varies by auth context:
                 - memberAuth: Member object (members record)
-                - adminAuth: AdminMember object (admin_members record)
+                - officerAuth: OfficerAccount object (officers record)
                 - platformAuth: PlatformAdmin object (cooplon_admins record)
               oneOf:
                 - $ref: "#/components/schemas/Member"
-                - $ref: "#/components/schemas/AdminMember"
+                - $ref: "#/components/schemas/OfficerAccount"
                 - $ref: "#/components/schemas/PlatformAdmin"
+            cooperative:
+              type: object
+              description: The co-op signed in to. Absent for a platform admin.
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  example: Unity Traders
 
     AuthTokensResponse:
       type: object
@@ -1705,7 +2371,8 @@ components:
     # ── Onboarding ──────────────────────────────
     CooperativeRegistrationRequest:
       type: object
-      required: [name, subdomain, adminFirstName, adminLastName, adminPhone, paymentReference]
+      required: [name, subdomain, members, adminFirstName, adminLastName, adminPhone, email, password, termsVersion]
+      additionalProperties: false
       properties:
         name:
           type: string
@@ -1716,7 +2383,7 @@ components:
         subdomain:
           type: string
           minLength: 2
-          maxLength: 63
+          maxLength: 56
           pattern: "^[a-z0-9][a-z0-9-]*[a-z0-9]$"
           description: >
             Lowercase alphanumeric with hyphens. Must be unique.
@@ -1742,35 +2409,46 @@ components:
         adminTitle:
           type: string
           minLength: 1
-          maxLength: 100
-          description: Optional title for the cooperative admin (e.g., "Chairman", "Treasurer")
-        paymentReference:
+          maxLength: 50
+          default: chairman
+        members:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: How many members to pay for
+        email:
+          type: string
+          format: email
+          maxLength: 200
+          description: What the chairman signs in with
+        password:
+          type: string
+          minLength: 8
+        termsVersion:
           type: string
           minLength: 1
-          description: Paystack transaction reference from a completed subscription payment
-          example: "ps_abc123def456"
+          maxLength: 20
+          description: The version of the terms they agreed to
+          example: 2026-12
 
-    CooperativeRegistrationResponse:
+    SubscriptionPlan:
       type: object
-      required: [tenant, initialAdmin]
-      description: Self-registered cooperatives start with tenant status pending; a platform admin must activate the tenant before it becomes usable.
+      required: [slug, maxMembers, pricePerMemberKobo, maxYearlyKobo]
       properties:
-        tenant:
-          $ref: "#/components/schemas/Tenant"
-        initialAdmin:
-          type: object
-          required: [email, note]
-          properties:
-            email:
-              type: string
-              format: email
-              description: Auto-generated admin email for first login
-              example: chairman@alnoor.cooplon.com
-            note:
-              type: string
-              example: >
-                Your cooperative has been registered and is pending activation by the Cooplon team.
-                You will receive a notification once your cooperative is approved.
+        slug:
+          type: string
+          enum: [starter, growth]
+        maxMembers:
+          type: integer
+          example: 150
+        pricePerMemberKobo:
+          type: [integer, "null"]
+          description: For one member for a year
+          example: 150000
+        maxYearlyKobo:
+          type: [integer, "null"]
+          description: The most a co-op on this plan pays for a year
+          example: 18120000
 
   # ─────────────────────────────────────────────
   # RESPONSES (reusable)
@@ -1813,7 +2491,7 @@ components:
             success: false
             error:
               code: ForbiddenError
-              message: Member do not have the privilege perform this action
+              message: Only officers can do this
 
     404NotFound:
       description: Resource not found (NotFoundError)
@@ -1874,6 +2552,18 @@ components:
               code: InternalServerError
               message: Something went wrong on our end.
 
+    503Busy:
+      description: Too many passwords are waiting to be checked or saved. Try again in a minute (ServiceUnavailableError)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            success: false
+            error:
+              code: ServiceUnavailableError
+              message: The server is busy. Please try again in a minute.
+
 # ─────────────────────────────────────────────
 # PATHS
 # ─────────────────────────────────────────────
@@ -1906,7 +2596,7 @@ paths:
                 password:
                   type: string
                   format: password
-                  minLength: 8
+                  minLength: 1
       responses:
         "200":
           description: Login successful
@@ -1916,15 +2606,20 @@ paths:
                 $ref: "#/components/schemas/LoginResponse"
         "401":
           $ref: "#/components/responses/401Unauthorized"
+        "503":
+          $ref: "#/components/responses/503Busy"
 
-  /api/auth/admin/login:
+  /api/auth/officer/login:
     post:
-      operationId: loginAdmin
+      operationId: loginOfficer
       tags: [Auth]
-      summary: Cooperative admin login
+      summary: Officer login
       description: |
-        Authenticates a cooperative admin member. Admin emails follow the format:
+        Authenticates an officer. Officer emails follow the format:
         `{role}@{subdomain}.cooplon.com` (e.g. `chairman@alnoor.cooplon.com`).
+
+        Officers were called admins: the old `/api/auth/admin/...` paths still
+        reach the `/api/auth/officer/...` ones, and will be removed.
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
       requestBody:
@@ -1942,7 +2637,7 @@ paths:
                 password:
                   type: string
                   format: password
-                  minLength: 8
+                  minLength: 1
       responses:
         "200":
           description: Login successful
@@ -1952,21 +2647,24 @@ paths:
                 $ref: "#/components/schemas/LoginResponse"
         "401":
           $ref: "#/components/responses/401Unauthorized"
+        "503":
+          $ref: "#/components/responses/503Busy"
 
-  /api/auth/admin/set-initial-password:
+  /api/auth/officer/set-password:
     post:
-      operationId: setInitialAdminPassword
+      operationId: setOfficerPassword
       tags: [Auth]
-      summary: Set a new cooperative admin's initial password (platform admin)
+      summary: Change the authenticated officer's password
       description: |
-        Sets the first password for a provisioned cooperative admin whose
-        password has not been set yet. Platform admins only: the caller
-        presents a platform JWT, the target tenant is resolved as usual, and
-        the admin is named by the email returned when the cooperative was
-        onboarded. Once a password exists this refuses with 409, so it can
-        bootstrap but never reset an established admin password.
+        Sets a new password on the officer account identified by the
+        presented officer JWT (the token subject must be an officers row in
+        the resolved tenant).
+
+        Needs the current password too. When that is wrong, the answer is 403
+        with the code `WrongPasswordError`, and nothing changes. A new password
+        ends every session started before it.
       security:
-        - platformAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
       requestBody:
@@ -1975,70 +2673,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [email, password]
+              required: [currentPassword, password]
               properties:
-                email:
+                currentPassword:
                   type: string
-                  format: email
-                  example: chairman@alnoor.cooplon.com
+                  format: password
+                  minLength: 1
                 password:
                   type: string
                   format: password
                   minLength: 8
-      responses:
-        "200":
-          description: Initial password set successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    type: object
-                    properties:
-                      message:
-                        type: string
-                        example: Initial password set successfully. The admin can now log in.
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-        "404":
-          $ref: "#/components/responses/404NotFound"
-        "409":
-          $ref: "#/components/responses/409Conflict"
-
-  /api/auth/admin/set-password:
-    post:
-      operationId: setAdminPassword
-      tags: [Auth]
-      summary: Change the authenticated admin's password
-      description: |
-        Sets a new password on the cooperative admin account identified by the
-        presented admin JWT (the token subject must be an admin_members row in
-        the resolved tenant). This is the self-service change for an admin who
-        can already log in. A newly provisioned admin has no password and no
-        token yet: a platform admin sets that first password instead, via
-        POST /api/auth/admin/set-initial-password.
-      security:
-        - adminAuth: []
-      parameters:
-        - $ref: "#/components/parameters/TenantSubdomain"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [password]
-              properties:
-                password:
-                  type: string
-                  format: password
-                  minLength: 8
+                  description: The new password.
       responses:
         "200":
           description: Password set successfully
@@ -2060,13 +2705,15 @@ paths:
           $ref: "#/components/responses/401Unauthorized"
         "403":
           $ref: "#/components/responses/403Forbidden"
+        "503":
+          $ref: "#/components/responses/503Busy"
 
   /api/auth/platform/login:
     post:
       operationId: loginPlatformAdmin
       tags: [Auth]
       summary: Platform admin login
-      description: Authenticates a Cooplon platform staff member (not a cooperative admin).
+      description: Authenticates a Cooplon platform staff member (not an officer).
       requestBody:
         required: true
         content:
@@ -2082,7 +2729,7 @@ paths:
                 password:
                   type: string
                   format: password
-                  minLength: 8
+                  minLength: 1
       responses:
         "200":
           description: Login successful
@@ -2092,12 +2739,16 @@ paths:
                 $ref: "#/components/schemas/LoginResponse"
         "401":
           $ref: "#/components/responses/401Unauthorized"
+        "503":
+          $ref: "#/components/responses/503Busy"
   /api/auth/refresh:
     post:
       operationId: refreshTokens
       tags: [Auth]
       summary: Refresh authentication tokens
-      description: Issues a new JWT and refresh token using a valid, non-expired refresh token.
+      description: |
+        Issues a new JWT and refresh token using a valid, non-expired refresh token.
+        Refused with 401 once the account is deleted or deactivated.
       requestBody:
         required: true
         content:
@@ -2131,7 +2782,7 @@ paths:
         2. Global Logout: Omit the `refreshToken` to revoke ALL active sessions for the user.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
         - platformAuth: []
       requestBody:
         required: false
@@ -2176,8 +2827,8 @@ paths:
         Registers a new member in the cooperative. No authentication required —
         this is the self-registration endpoint.
 
-        Registration is gated by an OTP. The OTP must be generated by a cooperative
-        admin using their portal and given to the prospective member out-of-band.
+        It needs an invite code: an officer creates one (`POST /api/invites`) and
+        shares it. An invite that is unknown, full, expired or turned off is a 401.
 
         Successful registration returns tokens, logging the member in immediately.
         Their initial status is `pending_kyc`.
@@ -2208,19 +2859,31 @@ paths:
           $ref: "#/components/responses/401Unauthorized"
         "409":
           $ref: "#/components/responses/409Conflict"
+        "503":
+          $ref: "#/components/responses/503Busy"
 
   /api/members:
     get:
       tags: [Members]
       operationId: listMembers
       summary: List members
-      description: Returns a paginated list of all members in the cooperative. Admin only.
+      description: |
+        Returns a paginated list of the members in the cooperative. Admin only.
+
+        Removed members are left out. `removed=true` lists only them, the latest
+        removal first; `PATCH /api/member/{id}/restore` brings one back.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/PageParam"
         - $ref: "#/components/parameters/LimitParam"
+        - name: removed
+          in: query
+          schema:
+            type: boolean
+            default: false
+          description: List the removed members instead.
       responses:
         "200":
           description: List of members
@@ -2243,6 +2906,138 @@ paths:
         "403":
           $ref: "#/components/responses/403Forbidden"
 
+  /api/members/joining:
+    get:
+      tags: [Members]
+      operationId: listJoiningMembers
+      summary: List who is waiting to be approved
+      description: |
+        Everyone waiting to be approved, the longest wait first, and how far each
+        has got. Open one with `GET /api/member/{id}/joining`. Admin only.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Members waiting to be approved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/JoiningMember"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/member/{id}/joining:
+    get:
+      tags: [Members]
+      operationId: getJoining
+      summary: What a member still has to do to join
+      description: |
+        The steps this cooperative asks for, from the rules an approval is held
+        to. Members see their own; officers see anyone's.
+      security:
+        - memberAuth: []
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      responses:
+        "200":
+          description: The steps, and what is left in each
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Joining"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  /api/member/{id}/referrer:
+    put:
+      tags: [Members]
+      operationId: saveReferrer
+      summary: Name the member who referred you
+      description: |
+        Found by phone number among the cooperative's active members. The answer
+        does not say who that is. The member names their own, while they wait to
+        be approved.
+      security:
+        - memberAuth: []
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [phoneNumber]
+              properties:
+                phoneNumber:
+                  type: string
+                  minLength: 1
+                  maxLength: 20
+      responses:
+        "200":
+          description: Referrer saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [phoneNumber]
+                    properties:
+                      phoneNumber:
+                        type: string
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "409":
+          description: The member is no longer waiting to be approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: No active member has that phone number (`membership.referrer_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /api/member/{id}:
     get:
       tags: [Members]
@@ -2254,7 +3049,7 @@ paths:
         - Admins may fetch any member's record.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/MemberId"
@@ -2286,9 +3081,18 @@ paths:
         Updates a member's profile fields.
         - Members may only update their own record.
         - Admins may update any member's record.
+
+        Changing the password or the phone number, which the member signs in
+        with, needs the current password. When that is wrong, the answer is 403
+        with the code `WrongPasswordError`, and nothing changes. A new password
+        ends every session started before it.
+
+        A new first or last name is a 409 while Paystack is checking the member's
+        identity, and after it is verified. If the check fails, the name can
+        change again. Sending the name back unchanged is always fine.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/MemberId"
@@ -2319,6 +3123,10 @@ paths:
           $ref: "#/components/responses/403Forbidden"
         "404":
           $ref: "#/components/responses/404NotFound"
+        "409":
+          $ref: "#/components/responses/409Conflict"
+        "503":
+          $ref: "#/components/responses/503Busy"
 
     delete:
       tags: [Members]
@@ -2326,11 +3134,11 @@ paths:
       summary: Soft-delete a member
       description: |
         Marks a member as deleted (soft delete — the record is retained).
-        Only cooperative admins may delete a member, and never themselves.
+        Only officers may delete a member, and never themselves.
         The member must be suspended first and must not currently be an admin;
         either case is a 409.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/MemberId"
@@ -2357,6 +3165,47 @@ paths:
         "409":
           $ref: "#/components/responses/409Conflict"
 
+  /api/member/{id}/restore:
+    patch:
+      tags: [Members]
+      operationId: restoreMember
+      summary: Bring back a removed member
+      description: |
+        Returns a removed member to those waiting for approval (`pending_kyc`),
+        whatever their status was, with everything on their record. They can
+        sign in again, to add what the co-op asks for, and take a place only
+        once an officer approves them. Admin only.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      responses:
+        "200":
+          description: Member brought back
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Member"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: Member has not been removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /api/member/{id}/approve:
     patch:
       tags: [Members]
@@ -2368,11 +3217,38 @@ paths:
         blocks. A refusal is 422 carrying every unmet reason in
         `error.blockers`; the member stays `pending_kyc`. This is the only
         route that activates a member. Admin only.
+
+        A first approval takes one of the places the co-op has paid for, until
+        the member is removed. Approving someone who was approved before does not
+        take another. A removed member has to be brought back first
+        (`PATCH /api/member/{id}/restore`), and approving them then takes a
+        place again.
+
+        The admin may name the category (`membership_tier`) the member is
+        approved into. Absent, the member keeps the category they already
+        resolve to: one assigned earlier, or the co-op's default. The category
+        decides whether the member may borrow and how long their probation is.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/MemberId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                tierId:
+                  type: string
+                  format: uuid
+                  description: >
+                    A `membership_tier` vocabulary item id from
+                    `GET /api/policy/vocabulary?kind=membership_tier`. One the
+                    co-op does not have (unknown or disabled) is 422 with
+                    `membership.tier_unavailable`.
       responses:
         "200":
           description: Member approved and activated
@@ -2393,29 +3269,140 @@ paths:
         "404":
           $ref: "#/components/responses/404NotFound"
         "409":
-          description: Member is not awaiting activation (not `pending_kyc`)
+          description: Member is not awaiting activation (not `pending_kyc`), was removed, or was changed while this was being decided
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: Membership policy refuses activation; every unmet reason is listed
+          description: >
+            Membership policy refuses activation; every unmet reason is listed.
+            Or `subscription.members_full`: every place the co-op pays for is
+            taken, so it adds members (`POST /api/subscription/members`) first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/member/{id}/tier:
+    patch:
+      tags: [Members]
+      operationId: changeMemberTier
+      summary: Move a member into another category
+      description: |
+        Sets the member's category (`membership_tier`). It applies to the next
+        loan assessed; a loan already decided keeps the category frozen in its
+        policy snapshot. Admin only.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tierId]
+              properties:
+                tierId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: The member, in their new category
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Member"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "422":
+          description: Not a category this co-op has (`membership.tier_unavailable`)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
 
   /api/member/{id}/guarantors:
+    put:
+      tags: [Members]
+      operationId: saveMemberGuarantors
+      summary: Save who vouches for you
+      description: |
+        Replaces everyone named before, so saving the same list twice changes
+        nothing. The member names their own, while they wait to be approved. Only
+        active members of this cooperative count towards what it asks for.
+      security:
+        - memberAuth: []
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [guarantors]
+              properties:
+                guarantors:
+                  type: array
+                  maxItems: 10
+                  items:
+                    $ref: "#/components/schemas/MemberGuarantorRequest/properties/guarantors/items"
+      responses:
+        "200":
+          description: Guarantors saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MemberGuarantor"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "409":
+          description: The member is no longer waiting to be approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       tags: [Members]
       operationId: addMemberGuarantors
-      summary: Name the guarantors this member is admitted on
+      deprecated: true
+      summary: Add guarantors to those already named
       description: |
-        The owning member names their own guarantors. Cooperative admins may
-        name guarantors for any member; other members are refused (403).
+        Use `PUT` instead: sending this twice names the same people twice. The
+        member names their own; anyone else is refused (403).
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/MemberId"
@@ -2453,12 +3440,12 @@ paths:
       operationId: uploadMemberDocument
       summary: Submit a document for review
       description: |
-        The owning member submits a document (a cooperative admin may submit
-        for a member); it starts `pending` and the uploader cannot set its
-        status or review fields.
+        The member submits their own document. It starts `pending`, and the
+        uploader cannot set its status or review fields. Sending the same type
+        again replaces the last one, under a new id, unless it was accepted.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/MemberId"
@@ -2487,12 +3474,140 @@ paths:
           $ref: "#/components/responses/403Forbidden"
         "404":
           $ref: "#/components/responses/404NotFound"
-        "409":
-          description: A document of this type has already been submitted
+        "422":
+          description: The file never arrived, or is not one we take (`document.file_missing`)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "409":
+          description: A document of this type has already been accepted, or the member has sent 30 already
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/member/{id}/documents/uploads:
+    post:
+      tags: [Members]
+      operationId: startDocumentUpload
+      summary: Get a link to upload a file
+      description: |
+        `PUT` the file to `uploadUrl` with exactly the `headers` returned and no
+        `Authorization`, then submit its `fileId` with
+        `POST /api/member/{id}/documents`. The member uploads their own. Limited
+        to 60 an hour, submissions included.
+      security:
+        - memberAuth: []
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [contentType]
+              properties:
+                contentType:
+                  type: string
+                  enum: [image/jpeg, image/png, application/pdf]
+      responses:
+        "201":
+          description: Where to send the file
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [uploadUrl, headers, fileId, expiresAt, maxBytes]
+                    properties:
+                      uploadUrl:
+                        type: string
+                        format: uri
+                      headers:
+                        type: object
+                        additionalProperties:
+                          type: string
+                      fileId:
+                        type: string
+                        format: uuid
+                      expiresAt:
+                        type: string
+                        format: date-time
+                        description: 15 minutes from now.
+                      maxBytes:
+                        type: integer
+                        example: 10485760
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "503":
+          description: This server has no file storage yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/member/{id}/documents/{docId}/link:
+    get:
+      tags: [Members]
+      operationId: openDocument
+      summary: Get a link to look at a document
+      description: |
+        For the member and for officers. Ask for one each time it is opened: a
+        file's link stops working after 5 minutes.
+      security:
+        - memberAuth: []
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/MemberId"
+        - name: docId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The link
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [url, expiresAt]
+                    properties:
+                      url:
+                        type: string
+                        format: uri
+                      expiresAt:
+                        type:
+                          - string
+                          - "null"
+                        format: date-time
+                        description: Null for a document that was sent as a web address.
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
 
   /api/member/{id}/documents/{docId}:
     patch:
@@ -2501,7 +3616,7 @@ paths:
       summary: Accept or reject a member's document
       description: Admin only.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/MemberId"
@@ -2548,7 +3663,7 @@ paths:
         returns the existing record (200) instead of recording a second
         payment or erroring.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/MemberId"
@@ -2611,7 +3726,7 @@ paths:
         - Admins see all contributions across the cooperative.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/PageParam"
@@ -2660,7 +3775,7 @@ paths:
         - Admins may fetch any contribution.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/ContributionId"
@@ -2688,6 +3803,986 @@ paths:
   # LOANS
   # ════════════════════════════════════════════
 
+  /api/bylaws/questionnaire:
+    get:
+      tags: [Bylaws]
+      operationId: getBylawQuestionnaire
+      summary: The onboarding questions, by section
+      description: |
+        Each question's `id` is its path in `BylawAnswers` (`saving.cadence`).
+        `type` is one of `naira`, `integer`, `number`, `boolean`, `select`,
+        `multiselect`, `text` or `list`; a `list` question carries the `fields`
+        of each item.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: The questionnaire
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    properties:
+                      sections:
+                        type: array
+                        items:
+                          type: object
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/bylaws:
+    get:
+      tags: [Bylaws]
+      operationId: getBylaws
+      summary: The co-op's bylaws, what they compile into, and their summary
+      description: A co-op that has not started is shown answers that describe its live setup, with status `not_started`.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: The bylaws
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Bylaws"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/bylaws/answers:
+    put:
+      tags: [Bylaws]
+      operationId: saveBylawAnswers
+      summary: Save the answers as a draft
+      description: Nothing live changes until the bylaws are signed.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [answers]
+              properties:
+                answers:
+                  $ref: "#/components/schemas/BylawAnswers"
+      responses:
+        "200":
+          description: The saved draft
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Bylaws"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/bylaws/try:
+    post:
+      tags: [Bylaws]
+      operationId: tryBylaws
+      summary: How a member would fare under the draft bylaws
+      description: |
+        Tries a loan for a hypothetical member against the draft's loan product
+        and member category (defaults when not named). Rules added by hand are
+        not tried.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [savingsKobo, monthsAsMember, amountKobo]
+              properties:
+                savingsKobo:
+                  type: integer
+                  minimum: 0
+                monthsAsMember:
+                  type: integer
+                  minimum: 0
+                amountKobo:
+                  type: integer
+                  minimum: 1
+                guarantors:
+                  type: integer
+                  minimum: 0
+                  default: 0
+                activeLoansOnProduct:
+                  type: integer
+                  minimum: 0
+                tierSlug:
+                  type: string
+                productSlug:
+                  type: string
+      responses:
+        "200":
+          description: The preview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    properties:
+                      product:
+                        type: object
+                      tier:
+                        type: object
+                      blockers:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/PolicyReason"
+                      limits:
+                        type: array
+                        items:
+                          type: object
+                      terms:
+                        type: object
+                        nullable: true
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "422":
+          description: The draft names no such category or loan product (`bylaws.unknown_item`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/bylaws/sign:
+    post:
+      tags: [Bylaws]
+      operationId: signBylaws
+      summary: Sign the bylaws, making them live
+      description: |
+        Applies the saved answers (or, when none are saved, the live setup) in
+        one transaction: the savings scheme, member categories and loan products
+        are created or updated, any not named are disabled (never deleted), and
+        the joining rules the bylaws own are replaced. Rules scoped to a disabled
+        item are switched off; other rules a co-op added by hand are left alone.
+        Records who signed, as what, and when.
+
+        `version` is the one from the bylaws the officer was shown. If the
+        answers have changed since, nothing is signed (409).
+
+        When a loan product's terms change, sign-offs already given on its
+        pending loans are dropped, and officers sign again on the new terms.
+
+        An existing item with the same name is updated and keeps its `id` and
+        `slug`, so loans and members on it are unaffected.
+
+        In a co-op with two or more active officers, nothing goes live yet: the
+        answer is still a `draft`, with a `pendingSignature`, until another
+        officer confirms it. Saving new answers drops the signature.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [signatoryName, signatoryRole, version]
+              properties:
+                signatoryName:
+                  type: string
+                signatoryRole:
+                  type: string
+                version:
+                  type: string
+      responses:
+        "200":
+          description: The bylaws, signed or with a `pendingSignature` to confirm
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Bylaws"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "409":
+          description: A signature is already waiting to be confirmed, or the bylaws changed since the officer was shown them
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The bylaws drop a category members are in (`bylaws.category_in_use`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/bylaws/confirm:
+    post:
+      tags: [Bylaws]
+      operationId: confirmBylaws
+      summary: Confirm another officer's signature, making the bylaws live
+      description: |
+        `signatureId` is the `id` of the `pendingSignature` the officer was
+        shown. The officer who signed cannot confirm (403).
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [signatureId]
+              properties:
+                signatureId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: The signed bylaws
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Bylaws"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "409":
+          description: That signature is no longer waiting; the bylaws were edited or already confirmed, or the signer is no longer an officer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The bylaws drop a category members are in (`bylaws.category_in_use`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/invites:
+    get:
+      tags: [Members]
+      operationId: listInvites
+      summary: List the co-op's invites that still work
+      description: |
+        Newest first, whichever officer created them. An invite leaves the list
+        once it is full, expired or turned off.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: Invites that still work
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Invite"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+    post:
+      tags: [Members]
+      operationId: createInvite
+      summary: Create an invite for one new member, or a group
+      description: |
+        The client builds the link to its own join page from the co-op's
+        subdomain and the invite's `code`; the officer shares it. It works for 24
+        hours, until `maxUses` people have signed up with it, or until an officer
+        turns it off. Everyone who signs up starts as `pending_kyc` and still
+        needs an officer's approval.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                maxUses:
+                  type: integer
+                  minimum: 1
+                  maximum: 201
+                  default: 1
+      responses:
+        "201":
+          description: Invite created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Invite"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/invites/{id}:
+    delete:
+      tags: [Members]
+      operationId: revokeInvite
+      summary: Turn an invite off early
+      description: Members who already signed up with it are not affected.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Invite turned off
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: "null"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  /api/invites/check:
+    get:
+      tags: [Members]
+      operationId: checkInvite
+      summary: Check an invite before showing the join form
+      description: |
+        No authentication required. Does not take a place on the invite. One that is
+        unknown, full, expired or turned off is a 404.
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 10
+      responses:
+        "200":
+          description: The invite can be used
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [cooperativeName, expiresAt]
+                    properties:
+                      cooperativeName:
+                        type: string
+                        example: Al-Noor Cooperative
+                      expiresAt:
+                        type: string
+                        format: date-time
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  /api/subscription:
+    get:
+      tags: [Subscription]
+      operationId: getSubscription
+      summary: How many members the co-op has paid for
+      description: |
+        A member takes a place from their first approval until they are removed,
+        so suspended members count.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: The co-op's subscription
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [memberLimit, membersApproved, membersWaiting, expiresAt]
+                    properties:
+                      memberLimit:
+                        type: [integer, "null"]
+                        description: Null for a co-op with no limit, one the platform team created.
+                        example: 100
+                      membersApproved:
+                        type: integer
+                        description: Places taken
+                        example: 98
+                      membersWaiting:
+                        type: integer
+                        description: People who signed up and were never approved
+                        example: 12
+                      expiresAt:
+                        type: [string, "null"]
+                        format: date-time
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/subscription/members/price:
+    get:
+      tags: [Subscription]
+      operationId: quoteMembers
+      summary: What going up to this many members costs
+      description: |
+        The yearly price for the new number less the yearly price for the old
+        one, for the months left in the co-op's year. A part month counts as a
+        whole one. 0 when the new number costs no more; otherwise at least ₦50,
+        the least Paystack takes.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - name: members
+          in: query
+          required: true
+          description: The new total, not how many to add
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        "200":
+          description: The price
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [fromMembers, toMembers, amountKobo, monthsLeft]
+                    properties:
+                      fromMembers:
+                        type: integer
+                        example: 100
+                      toMembers:
+                        type: integer
+                        example: 110
+                      amountKobo:
+                        type: integer
+                        example: 750000
+                      monthsLeft:
+                        type: integer
+                        example: 6
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          description: Not an officer, or the prices are not set
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The co-op has no limit, has paid for that many already, or its year has ended
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/subscription/members:
+    post:
+      tags: [Subscription]
+      operationId: addMembers
+      summary: Pay for more members for the rest of the year
+      description: |
+        Send the officer to `paymentUrl` to pay the price quoted above. The new
+        limit applies once Paystack confirms the payment. Afterwards Paystack
+        returns them to the client's own page with `reference` in the query, and
+        that page calls the confirm endpoint below.
+
+        When it costs nothing, the new limit applies at once: `status` is
+        `completed` and `paymentUrl` is null. Limited to 5 a minute per officer.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [members]
+              properties:
+                members:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                  description: The new total, not how many to add
+                  example: 110
+      responses:
+        "201":
+          description: Payment started, or the new limit applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [status, reference, amountKobo, paymentUrl]
+                    properties:
+                      status:
+                        type: string
+                        enum: [awaiting_payment, completed]
+                      reference:
+                        type: string
+                        example: sub-5f1c0a6b2d9e4c738a51be0d7f2946c3
+                      amountKobo:
+                        type: integer
+                        example: 750000
+                      paymentUrl:
+                        type: [string, "null"]
+                        format: uri
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          description: Not an officer, or the prices are not set
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The co-op has no limit, has paid for that many already, or its year has ended
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/subscription/payments/{reference}/confirm:
+    post:
+      tags: [Subscription]
+      operationId: confirmSubscriptionPayment
+      summary: Apply the new limit if its payment has gone through
+      description: |
+        Safe to call again until `status` settles. The payment webhook and a
+        regular sweep do the same work, so the limit goes up even if nobody
+        calls this.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - name: reference
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Where the payment stands
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [status, toMembers]
+                    properties:
+                      status:
+                        type: string
+                        enum: [awaiting_payment, completed, needs_attention]
+                        description: >
+                          `awaiting_payment`: not paid yet. `completed`: the co-op can
+                          have `toMembers` members. `needs_attention`: paid, but the
+                          limit changed after the price was worked out (two payments
+                          for the same change) or the amount is wrong, so the team
+                          has to step in.
+                      toMembers:
+                        type: integer
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  /api/officers:
+    get:
+      tags: [Officers]
+      operationId: listOfficers
+      summary: List the co-op's officers
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: Officers, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Officer"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+    post:
+      tags: [Officers]
+      operationId: addOfficer
+      summary: Make an active member an officer
+      description: |
+        An officer logs in at
+        `/api/auth/officer/login` with `email` (default
+        `{role}@{subdomain}.cooplon.com`) and the password they already use as a
+        member, and can change it with `/api/auth/officer/set-password`. The role
+        is the co-op's own name for it, and is what loan products' sign-off
+        settings refer to.
+
+        In a co-op with two or more active officers, the officer is added
+        inactive, with a `pendingChange`, until another officer confirms.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [memberId, role]
+              properties:
+                memberId:
+                  type: string
+                  format: uuid
+                role:
+                  type: string
+                  minLength: 1
+                  maxLength: 50
+                  example: Treasurer
+                email:
+                  type: string
+                  format: email
+      responses:
+        "201":
+          description: Officer added
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Officer"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: The member is already an officer, or the login email is taken
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The member is not active (`officer.member_not_active`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/officers/{id}:
+    patch:
+      tags: [Officers]
+      operationId: updateOfficer
+      summary: Rename an officer's role, or (de)activate them
+      description: |
+        A deactivated officer is locked out at once: every request with their
+        token answers 401, their refresh tokens are revoked, and they cannot log
+        in again unless reactivated. An officer cannot deactivate themselves
+        (409) or change their own role (403).
+
+        In a co-op with two or more active officers, changing a role or
+        reactivating an officer waits for another officer to confirm it, and so
+        does a deactivation that would leave only one active officer. The answer
+        is then the officer unchanged, with a `pendingChange`.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                role:
+                  type: string
+                  minLength: 1
+                  maxLength: 50
+                isActive:
+                  type: boolean
+      responses:
+        "200":
+          description: The officer, updated or with a `pendingChange` to confirm
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Officer"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: An officer cannot deactivate themselves, or another change to this officer is waiting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Reactivating an officer who is no longer an active member (`officer.member_not_active`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/officers/changes/{changeId}/confirm:
+    post:
+      tags: [Officers]
+      operationId: confirmOfficerChange
+      summary: Confirm a waiting change to an officer
+      description: |
+        Applies the change. The officer who asked for it cannot confirm it (403).
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - name: changeId
+          in: path
+          required: true
+          description: The `id` of the officer's `pendingChange`.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The officer the change was for
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Officer"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "422":
+          description: The change activates an officer who is no longer an active member (`officer.member_not_active`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/officers/changes/{changeId}/reject:
+    post:
+      tags: [Officers]
+      operationId: rejectOfficerChange
+      summary: Reject a waiting change to an officer
+      description: |
+        Drops the change and leaves the officer as they are, or takes a new one
+        off the list. The officer who
+        asked for it may reject it too, to withdraw it.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - name: changeId
+          in: path
+          required: true
+          description: The `id` of the officer's `pendingChange`.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: >
+            The officer the change was for. `null` when the change was to add
+            them: they are off the list, and their email can be used again.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    oneOf:
+                      - $ref: "#/components/schemas/Officer"
+                      - type: "null"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
   /api/loans:
     post:
       tags: [Loans]
@@ -2697,8 +4792,15 @@ paths:
         Submits a loan application. Member auth only.
         The application is created with status `pending` and carries no repayment
         terms: the schedule is resolved from the loan product at approval, not
-        chosen here. Guarantors supplied now are recorded with the loan, so
-        `loan.guarantor_count` sees them when the approval is evaluated.
+        chosen here. Guarantors must be named now; they are recorded with the loan.
+
+        The application is held to the same terms an officer's approval is: the
+        member's category, the product's limits and the co-op's rules. One that
+        does not meet them is refused with every reason, and never reaches the
+        officers. Applications still awaiting a decision count towards the
+        limits on how many loans a member may hold. Approval checks again,
+        because savings and bylaws can change while a loan waits. Use
+        `POST /api/loans/preview` to show the reasons before submitting.
 
         The member must provide their personal bank account details for manual
         disbursement by an admin after approval.
@@ -2731,6 +4833,20 @@ paths:
           $ref: "#/components/responses/401Unauthorized"
         "403":
           $ref: "#/components/responses/403Forbidden"
+        "409":
+          description: Another application by the same member was submitted at the same moment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: |
+            The application does not meet the co-op's terms. `error.blockers`
+            carries every reason, and nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
     get:
       tags: [Loans]
@@ -2742,7 +4858,7 @@ paths:
         - Admins see all loans across the cooperative.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/PageParam"
@@ -2780,6 +4896,181 @@ paths:
         "401":
           $ref: "#/components/responses/401Unauthorized"
 
+  /api/loans/preview:
+    post:
+      tags: [Loans]
+      operationId: previewLoan
+      summary: What a member would be told if they applied now
+      description: |
+        The assessment an application would get, without saving anything, so the
+        form can show the schedule, the most the member may borrow, and what is
+        missing as they fill it in. An application that would be refused is a
+        200 with `blockers` listing every reason. Member auth only.
+      security:
+        - memberAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amountKobo]
+              properties:
+                amountKobo:
+                  type: integer
+                  minimum: 1
+                productId:
+                  type: string
+                  format: uuid
+                  description: The co-op's default product when absent
+                guarantorCount:
+                  type: integer
+                  minimum: 0
+                  maximum: 5
+                  default: 0
+      responses:
+        "200":
+          description: The assessment
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/LoanAssessment"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "422":
+          description: The product named is not one the co-op offers (`loan.product_unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/loans/products:
+    get:
+      tags: [Loans]
+      operationId: listLoanProducts
+      summary: List the loan products a member may apply on
+      description: |
+        The co-op's enabled loan products, the default first. A loan
+        application names one of these as `productId`; the default is the one
+        to preselect. Each product's `attributes` are its terms: `maxAmountKobo`,
+        `maxMultipleOfSavings`, `maxActiveLoans`, `guarantorMinCount`,
+        `durationMonths`, `cadence` or `cadenceInherits`, and `approvals`
+        (`{ required, roles }`, the sign-offs a loan on it needs).
+      security:
+        - memberAuth: []
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: Loan products, default first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/VocabularyItem"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+
+  /api/loans/{id}/assessment:
+    get:
+      tags: [Loans]
+      operationId: getLoanAssessment
+      summary: Preview the decision on a pending loan
+      description: |
+        What approving this loan now would produce, without approving it: the
+        product and category it is assessed on, the repayment schedule, every
+        ceiling in force, and every reason it would be refused. Admins may read
+        any loan's; a member only their own. A loan that is no longer pending is
+        409: its terms and snapshot are on the loan itself.
+      security:
+        - memberAuth: []
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/LoanId"
+      responses:
+        "200":
+          description: The assessment
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/LoanAssessment"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: The loan is no longer pending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/loans/{id}/approvals:
+    get:
+      tags: [Loans]
+      operationId: getLoanApprovals
+      summary: Where a loan stands on its sign-offs
+      description: |
+        The sign-offs the loan's product needs, which roles may give them, and
+        the ones given so far. While the loan is pending, only the sign-offs that
+        still count are listed: those of active officers whose role may sign.
+        Admins may read any loan's; a member only their own.
+      security:
+        - memberAuth: []
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/LoanId"
+      responses:
+        "200":
+          description: The loan's sign-offs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/LoanApprovals"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
   /api/loans/{id}:
     get:
       tags: [Loans]
@@ -2791,13 +5082,13 @@ paths:
         - Admins may fetch any loan.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/LoanId"
       responses:
         "200":
-          description: Loan details
+          description: Loan details, with the guarantors the member gave
           content:
             application/json:
               schema:
@@ -2807,7 +5098,27 @@ paths:
                     type: boolean
                     enum: [true]
                   data:
-                    $ref: "#/components/schemas/Loan"
+                    allOf:
+                      - $ref: "#/components/schemas/Loan"
+                      - type: object
+                        required: [guarantors]
+                        properties:
+                          guarantors:
+                            type: array
+                            items:
+                              type: object
+                              required: [name, phoneNumber, address, email]
+                              properties:
+                                name:
+                                  type: string
+                                phoneNumber:
+                                  type: string
+                                address:
+                                  type: string
+                                email:
+                                  type:
+                                    - string
+                                    - "null"
         "401":
           $ref: "#/components/responses/401Unauthorized"
         "403":
@@ -2822,27 +5133,35 @@ paths:
       summary: Approve a loan application
       description: |
         Moves a loan from `pending` to `approved`. Admin only.
-        The co-op's policy rules for `loan.approval.requested` are evaluated
-        here. If any unmet requirement blocks the approval — for example too few
-        guarantors, or an amount above the ceiling the product sets — the request
-        returns 422 (UnprocessableEntityError) carrying every unmet reason in
-        `error.blockers`, not just the first.
+        The loan is assessed against its product first (ceiling, multiple of
+        savings, loans at once, guarantors, and whether the member's category may
+        borrow), then the co-op's rules at `loan.approval.requested`. If anything
+        is unmet the request returns 422 carrying every reason in
+        `error.blockers`, the product's first. `GET /api/loans/{id}/assessment`
+        returns the same decision without approving.
 
-        On approval the resolved terms and the configuration of every rule that
-        evaluated are written in the same statement as the status flip. The loan
-        is then explained by those settings for as long as the row exists,
-        whatever the co-op's rulebook becomes afterwards. If no enabled rule can
-        produce the repayment terms, the approval is refused with 409 naming
-        `loan.terms` rather than granted on incomplete information.
+        **Sign-offs.** Each call records the calling officer's sign-off. The
+        loan's product says how many are needed (`approvals.required`, default
+        1) and which roles may give them (`approvals.roles`, default any
+        officer). The loan stays `pending` until the last one, and every
+        sign-off re-checks the loan, so no officer signs a loan that would be
+        refused. An officer cannot sign their own loan (403), a role the
+        product does not name is 403, and signing twice is 409. The response
+        carries the loan as `data` and where it stands as `approvals`.
+
+        On the final sign-off the product's repayment schedule and the policy
+        snapshot (product, category and every rule that evaluated) are written
+        in the same statement as the status flip, so later edits never change
+        what the loan was decided on.
 
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/LoanId"
       responses:
         "200":
-          description: Loan approved
+          description: Sign-off recorded; the loan is approved if it was the last one needed
           content:
             application/json:
               schema:
@@ -2853,6 +5172,8 @@ paths:
                     enum: [true]
                   data:
                     $ref: "#/components/schemas/Loan"
+                  approvals:
+                    $ref: "#/components/schemas/LoanApprovals"
         "401":
           $ref: "#/components/responses/401Unauthorized"
         "403":
@@ -2860,7 +5181,7 @@ paths:
         "404":
           $ref: "#/components/responses/404NotFound"
         "409":
-          description: Loan is not in a state that can be approved
+          description: Loan is not in a state that can be approved, the officer has already signed it, or its terms changed while they were signing
           content:
             application/json:
               schema:
@@ -2880,7 +5201,7 @@ paths:
       summary: Reject a loan application
       description: Moves a loan from `pending` to `rejected`. Admin only.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/LoanId"
@@ -2934,9 +5255,11 @@ paths:
         or verify the transfer itself in v1.
 
         The disbursement and its transaction record are written in one transaction.
+        The repayment dates are counted from now, replacing the ones estimated at
+        approval, so a loan paid out late does not start behind.
 
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/LoanId"
@@ -2971,6 +5294,68 @@ paths:
                   code: ConflictError
                   message: Only approved loans can be marked as disbursed.
 
+  /api/loans/{id}/repayment:
+    patch:
+      tags: [Loans]
+      operationId: setLoanRepayment
+      summary: Send everything a member pays to one loan
+      description: |
+        Officer only, for a loan being repaid. With `takesEveryPayment: true`, once
+        what is due on the member's loans is paid, the rest of what they send goes
+        to this loan instead of their contributions, so they pay it off early.
+        `false` undoes it.
+
+        It changes nothing where the bylaws' `borrowing.repaymentOrder` is
+        `loan_first`, because transfers already go to the whole loan.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/LoanId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [takesEveryPayment]
+              properties:
+                takesEveryPayment:
+                  type: boolean
+      responses:
+        "200":
+          description: The loan, changed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/Loan"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          description: The loan is not being repaid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                success: false
+                error:
+                  code: ConflictError
+                  message: Only a loan being repaid can take every payment.
+
   # ════════════════════════════════════════════
   # REPAYMENTS
   # ════════════════════════════════════════════
@@ -2987,8 +5372,16 @@ paths:
         This bypasses Paystack and directly records the repayment against a disbursed loan.
         
         The repayment is recorded atomically with a transaction log entry.
+        One that is refused, for example because the loan is already repaid
+        (409), records nothing and starts no refund.
+
+        An amount above what is left on the loan is refused with 422 and the
+        blocker `repayment.exceeds_outstanding`, whose message says how much is
+        left. Send it again with `excessToContributions: true` to repay the loan
+        and add the rest to the member's contributions. The repayment returned
+        holds only the loan's part.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
       requestBody:
@@ -3022,7 +5415,7 @@ paths:
           $ref: "#/components/responses/404NotFound"
         "422":
           $ref: "#/components/responses/422PolicyViolation"
-     
+    
     get:
       tags: [Repayments]
       operationId: listRepayments
@@ -3034,7 +5427,7 @@ paths:
         - Admins see all repayments. Use `loanId` to filter.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/PageParam"
@@ -3076,7 +5469,7 @@ paths:
         - Admins may fetch any repayment.
       security:
         - memberAuth: []
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/RepaymentId"
@@ -3112,8 +5505,11 @@ paths:
       description: |
         Returns the authenticated member's virtual account.
         - If an account is active, `data` is the VirtualAccount.
-        - If BVN validation is still pending, `data` is `{status: pending_validation}`.
+        - If BVN validation is still pending, `data` is
+          `{status: pending_validation, delayed}`.
         - If neither, the request is a 404 telling the member to submit a BVN.
+          When Paystack's last answer was that it couldn't confirm their details,
+          the code is `IdentityCheckFailedError` instead of `NotFoundError`.
         The member is taken from the token — there is no memberId parameter.
       security:
         - memberAuth: []
@@ -3137,16 +5533,26 @@ paths:
         "401":
           $ref: "#/components/responses/401Unauthorized"
         "404":
-          description: No virtual account yet (NotFoundError)
+          description: >
+            No virtual account yet (NotFoundError), or none because the last
+            identity check failed (IdentityCheckFailedError)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-              example:
-                success: false
-                error:
-                  code: NotFoundError
-                  message: No virtual account. Submit BVN to request one.
+              examples:
+                neverAsked:
+                  value:
+                    success: false
+                    error:
+                      code: NotFoundError
+                      message: No virtual account. Submit BVN to request one.
+                checkFailed:
+                  value:
+                    success: false
+                    error:
+                      code: IdentityCheckFailedError
+                      message: We couldn't confirm your details. Your name, BVN and account number must match your bank's records.
 
   /api/virtual-account/request:
     post:
@@ -3160,8 +5566,12 @@ paths:
         GET /api/virtual-account until it is active.
 
         A 409 means an account is already active, validation is already in
-        progress, or the member has no email on record. A 404 means the member
+        progress, the member has no email on record, or the co-op has not set up
+        payments yet. A 404 means the member
         account is not found or not active.
+
+        If Paystack gives no answer within 24 hours, `GET /api/virtual-account`
+        goes back to 404 and the member can send their details again.
       security:
         - memberAuth: []
       parameters:
@@ -3185,25 +5595,35 @@ paths:
                     enum: [true]
                   data:
                     $ref: "#/components/schemas/VirtualAccountPendingValidation"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
         "401":
           $ref: "#/components/responses/401Unauthorized"
         "404":
           $ref: "#/components/responses/404NotFound"
         "409":
           $ref: "#/components/responses/409Conflict"
+        "500":
+          $ref: "#/components/responses/500ServerError"
 
-  # ═══════════════════════════════════════════
+  # ════════════════════════════════════════════
   # TRANSACTIONS
-  # ═══════════════════════════════════════════
+  # ════════════════════════════════════════════
 
   /api/transactions:
     get:
       tags: [Transactions]
       operationId: listTransactions
-      summary: List all transactions (admin only)
-      description: Returns a paginated list of all transactions in the cooperative. Admin only.
+      summary: List all transactions
+      description: |
+        Returns a paginated, read-only transaction log for the cooperative.
+        Admin only.
+
+        This table is append-only — records are never updated or deleted.
+        It cross-references contributions, loan disbursements, and repayments
+        via referenceId.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - $ref: "#/components/parameters/PageParam"
@@ -3215,7 +5635,7 @@ paths:
             type: string
             format: uuid
           description: Filter by member
-        - name: transactionType
+        - name: type
           in: query
           required: false
           schema:
@@ -3224,7 +5644,7 @@ paths:
           description: Filter by transaction type
       responses:
         "200":
-          description: List of transactions
+          description: Transaction log
           content:
             application/json:
               schema:
@@ -3244,61 +5664,23 @@ paths:
         "403":
           $ref: "#/components/responses/403Forbidden"
 
-  /api/transactions/{id}:
-    get:
-      tags: [Transactions]
-      operationId: getTransaction
-      summary: Get transaction details
-      description: Returns details for a single transaction. Admin only.
-      security:
-        - adminAuth: []
-      parameters:
-        - $ref: "#/components/parameters/TenantSubdomain"
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Transaction UUID
-      responses:
-        "200":
-          description: Transaction details
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    $ref: "#/components/schemas/Transaction"
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-        "404":
-          $ref: "#/components/responses/404NotFound"
-
-  # ═══════════════════════════════════════════
-  # POLICY ENGINE
-  # ═══════════════════════════════════════════
+  # ════════════════════════════════════════════
+  # POLICY ENGINE (admin)
+  # ════════════════════════════════════════════
 
   /api/policy/evaluation-points:
     get:
       tags: [Policy]
       operationId: listEvaluationPoints
-      summary: List all evaluation points
-      description: Returns the catalog of evaluation points where cooperative policies can attach rules.
+      summary: List evaluation points
+      description: The moments a cooperative's rules can attach to, grouped by domain and phase.
       security:
-        - adminAuth: []
-        - platformAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
       responses:
         "200":
-          description: List of evaluation points
+          description: Evaluation points
           content:
             application/json:
               schema:
@@ -3316,56 +5698,14 @@ paths:
         "403":
           $ref: "#/components/responses/403Forbidden"
 
-  /api/policy/checks:
-    get:
-      tags: [Policy]
-      operationId: listChecks
-      summary: List all available policy checks
-      description: Returns the catalog of built-in policy checks with their schemas and current versions.
-      security:
-        - adminAuth: []
-        - platformAuth: []
-      parameters:
-        - $ref: "#/components/parameters/TenantSubdomain"
-      responses:
-        "200":
-          description: List of policy checks
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        slug:
-                          type: string
-                        title:
-                          type: string
-                        version:
-                          type: integer
-                        configSchema:
-                          type: object
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-
-  # ── Vocabulary (loan products, contribution schemes, membership tiers) ──
-
   /api/policy/vocabulary:
     get:
       tags: [Policy]
       operationId: listVocabulary
-      summary: List vocabulary items
-      description: Returns a list of all vocabulary items (loan products, contribution schemes, membership tiers) for the cooperative. Admin only.
+      summary: List the cooperative's vocabulary items
+      description: Read-only. Products, categories and savings schemes change through the bylaws (`/api/bylaws`).
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - name: kind
@@ -3374,10 +5714,10 @@ paths:
           schema:
             type: string
             enum: [loan_product, contribution_scheme, membership_tier]
-          description: Filter by kind
+          description: Only items of this kind
       responses:
         "200":
-          description: List of vocabulary items
+          description: Vocabulary items
           content:
             application/json:
               schema:
@@ -3390,177 +5730,20 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/VocabularyItem"
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-
-    post:
-      tags: [Policy]
-      operationId: createVocabularyItem
-      summary: Create a vocabulary item
-      description: Creates a new loan product, contribution scheme, or membership tier. Admin only.
-      security:
-        - adminAuth: []
-      parameters:
-        - $ref: "#/components/parameters/TenantSubdomain"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/VocabularyItemInput"
-      responses:
-        "201":
-          description: Vocabulary item created
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    $ref: "#/components/schemas/VocabularyItem"
         "400":
           $ref: "#/components/responses/400BadRequest"
         "401":
           $ref: "#/components/responses/401Unauthorized"
         "403":
           $ref: "#/components/responses/403Forbidden"
-        "409":
-          $ref: "#/components/responses/409Conflict"
-
-  /api/policy/vocabulary/{id}:
-    get:
-      tags: [Policy]
-      operationId: getVocabularyItem
-      summary: Get a vocabulary item
-      description: Returns a single vocabulary item. Admin only.
-      security:
-        - adminAuth: []
-      parameters:
-        - $ref: "#/components/parameters/TenantSubdomain"
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Vocabulary item UUID
-      responses:
-        "200":
-          description: Vocabulary item
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    $ref: "#/components/schemas/VocabularyItem"
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-        "404":
-          $ref: "#/components/responses/404NotFound"
-
-    patch:
-      tags: [Policy]
-      operationId: updateVocabularyItem
-      summary: Update a vocabulary item
-      description: Updates a vocabulary item. Admin only.
-      security:
-        - adminAuth: []
-      parameters:
-        - $ref: "#/components/parameters/TenantSubdomain"
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Vocabulary item UUID
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/VocabularyItemUpdateInput"
-      responses:
-        "200":
-          description: Vocabulary item updated
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    $ref: "#/components/schemas/VocabularyItem"
-        "400":
-          $ref: "#/components/responses/400BadRequest"
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-        "404":
-          $ref: "#/components/responses/404NotFound"
-
-    delete:
-      tags: [Policy]
-      operationId: deleteVocabularyItem
-      summary: Delete a vocabulary item
-      description: Deletes a vocabulary item and any rules scoped to it. Admin only.
-      security:
-        - adminAuth: []
-      parameters:
-        - $ref: "#/components/parameters/TenantSubdomain"
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Vocabulary item UUID
-      responses:
-        "200":
-          description: Vocabulary item deleted
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    $ref: "#/components/schemas/VocabularyItemDeleteResponse"
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-        "404":
-          $ref: "#/components/responses/404NotFound"
-        "409":
-          $ref: "#/components/responses/409Conflict"
-
-  # ── Policy Rules ──
 
   /api/policy/rules:
     get:
       tags: [Policy]
-      operationId: listPolicyRules
-      summary: List policy rules
-      description: Returns all policy rules for the cooperative with their check metadata. Admin only.
+      operationId: listRules
+      summary: List the cooperative's policy rules
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - name: evaluationPoint
@@ -3568,30 +5751,11 @@ paths:
           required: false
           schema:
             type: string
-            description: Filter by evaluation point slug
-        - name: checkSlug
-          in: query
-          required: false
-          schema:
-            type: string
-            description: Filter by check slug
-        - name: scopeKind
-          in: query
-          required: false
-          schema:
-            type: string
-            enum: [loan_product, contribution_scheme, membership_tier]
-            description: Filter by scope kind
-        - name: scopeItemId
-          in: query
-          required: false
-          schema:
-            type: string
-            format: uuid
-            description: Filter by scope item id
+            maxLength: 100
+          description: Only rules attached to this evaluation point
       responses:
         "200":
-          description: List of policy rules with check metadata
+          description: Policy rules with their check catalog facts
           content:
             application/json:
               schema:
@@ -3608,14 +5772,13 @@ paths:
           $ref: "#/components/responses/401Unauthorized"
         "403":
           $ref: "#/components/responses/403Forbidden"
-
     post:
       tags: [Policy]
-      operationId: createPolicyRule
+      operationId: createRule
       summary: Create a policy rule
-      description: Activates a check at an evaluation point for a vocabulary item (or globally). Admin only.
+      description: Writing the rule also writes its activation entry in the rule's change history.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
       requestBody:
@@ -3626,7 +5789,7 @@ paths:
               $ref: "#/components/schemas/RuleInput"
       responses:
         "201":
-          description: Policy rule created
+          description: Rule created
           content:
             application/json:
               schema:
@@ -3643,53 +5806,20 @@ paths:
           $ref: "#/components/responses/401Unauthorized"
         "403":
           $ref: "#/components/responses/403Forbidden"
-        "409":
-          $ref: "#/components/responses/409Conflict"
-
-  /api/policy/rules/{id}:
-    get:
-      tags: [Policy]
-      operationId: getPolicyRule
-      summary: Get a policy rule
-      description: Returns a single policy rule with check metadata. Admin only.
-      security:
-        - adminAuth: []
-      parameters:
-        - $ref: "#/components/parameters/TenantSubdomain"
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Policy rule UUID
-      responses:
-        "200":
-          description: Policy rule with check metadata
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    $ref: "#/components/schemas/PolicyRuleWithCheck"
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
         "404":
           $ref: "#/components/responses/404NotFound"
 
+  /api/policy/rules/{id}:
     patch:
       tags: [Policy]
-      operationId: updatePolicyRule
-      summary: Update a policy rule
-      description: Updates a policy rule's config, severity, or enabled state. Admin only.
+      operationId: updateRule
+      summary: Update a policy rule, or enable or disable it
+      description: |
+        Changing config or severity writes an updated audit entry; sending
+        enabled on its own writes an enabled/disabled entry instead. The two
+        cannot be combined in one request.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - name: id
@@ -3698,7 +5828,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Policy rule UUID
+          description: Rule UUID
       requestBody:
         required: true
         content:
@@ -3707,7 +5837,7 @@ paths:
               $ref: "#/components/schemas/RuleUpdateInput"
       responses:
         "200":
-          description: Policy rule updated
+          description: Rule updated
           content:
             application/json:
               schema:
@@ -3726,14 +5856,13 @@ paths:
           $ref: "#/components/responses/403Forbidden"
         "404":
           $ref: "#/components/responses/404NotFound"
-
     delete:
       tags: [Policy]
-      operationId: deletePolicyRule
-      summary: Delete a policy rule
-      description: Deletes a policy rule. Admin only.
+      operationId: deleteRule
+      summary: Disable a policy rule
+      description: The rule row is kept; disabling is recorded in its change history.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
         - name: id
@@ -3742,10 +5871,10 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Policy rule UUID
+          description: Rule UUID
       responses:
         "200":
-          description: Policy rule deleted
+          description: Rule disabled
           content:
             application/json:
               schema:
@@ -3755,11 +5884,7 @@ paths:
                     type: boolean
                     enum: [true]
                   data:
-                    type: object
-                    properties:
-                      message:
-                        type: string
-                        example: Policy rule deleted.
+                    $ref: "#/components/schemas/PolicyRule"
         "401":
           $ref: "#/components/responses/401Unauthorized"
         "403":
@@ -3767,30 +5892,30 @@ paths:
         "404":
           $ref: "#/components/responses/404NotFound"
 
-  # ── Policy Change History ──
-
-  /api/policy/changes:
+  /api/policy/rules/{id}/changes:
     get:
       tags: [Policy]
-      operationId: listPolicyChanges
-      summary: List policy change history
-      description: Returns an audit log of all policy rule activations, updates, and enable/disable actions. Admin only.
+      operationId: listRuleChanges
+      summary: List a rule's change history
+      description: |
+        Every audit entry for this rule, oldest first, each carrying its
+        previousConfig and newConfig. A rule that does not exist in this
+        cooperative answers 404; an existing rule with no audit entries yet
+        answers an empty list.
       security:
-        - adminAuth: []
+        - officerAuth: []
       parameters:
         - $ref: "#/components/parameters/TenantSubdomain"
-        - $ref: "#/components/parameters/PageParam"
-        - $ref: "#/components/parameters/LimitParam"
-        - name: ruleId
-          in: query
-          required: false
+        - name: id
+          in: path
+          required: true
           schema:
             type: string
             format: uuid
-            description: Filter by rule
+          description: Rule UUID
       responses:
         "200":
-          description: List of policy changes
+          description: The rule's audit entries
           content:
             application/json:
               schema:
@@ -3803,6 +5928,403 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/PolicyChange"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+  # ════════════════════════════════════════════
+  # ONBOARDING (self-service)
+  # ════════════════════════════════════════════
+
+  /api/onboarding/plans:
+    get:
+      tags: [Onboarding]
+      operationId: listPlans
+      summary: The plans and their prices
+      description: |
+        A year costs `members × pricePerMemberKobo`, and never more than
+        `maxYearlyKobo`. Both are null until the prices are set, and co-ops
+        cannot register until then. More than 1,000 members is by arrangement.
+      responses:
+        "200":
+          description: Plans, smallest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SubscriptionPlan"
+
+  /api/onboarding/register:
+    post:
+      tags: [Onboarding]
+      operationId: registerCooperative
+      summary: Register a co-op and start its first year's payment
+      description: |
+        Send the chairman to `paymentUrl` to pay. The co-op opens once Paystack
+        confirms the payment; nothing exists before that. Afterwards Paystack
+        returns them to the client's own page with `reference` in the query, and
+        that page calls the confirm endpoint below.
+
+        The co-op code is checked here but not held until they pay. An unpaid
+        registration is deleted after 7 days. Limited to 5 complete forms a
+        minute per IP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CooperativeRegistrationRequest"
+      responses:
+        "201":
+          description: Payment started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [reference, amountKobo, paymentUrl]
+                    properties:
+                      reference:
+                        type: string
+                        example: reg-5f1c0a6b2d9e4c738a51be0d7f2946c3
+                      amountKobo:
+                        type: integer
+                        example: 15000000
+                      paymentUrl:
+                        type: string
+                        format: uri
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "403":
+          description: The prices are not set, so registration is not open yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/409Conflict"
+        "503":
+          $ref: "#/components/responses/503Busy"
+
+  /api/onboarding/register/{reference}/confirm:
+    post:
+      tags: [Onboarding]
+      operationId: confirmRegistration
+      summary: Open the co-op if its payment has gone through
+      description: |
+        Safe to call again until `status` settles. The payment webhook and a
+        regular sweep do the same work, so the co-op opens even if nobody calls
+        this.
+      parameters:
+        - name: reference
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Where the registration stands
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [status, cooperativeName, subdomain]
+                    properties:
+                      status:
+                        type: string
+                        enum: [awaiting_payment, opening, open, needs_attention]
+                        description: >
+                          `awaiting_payment`: not paid yet. `opening`: paid, being set
+                          up or about to be. `open`: the chairman can sign in. `needs_attention`: paid,
+                          but the co-op could not be opened, so the team has to step in.
+                      cooperativeName:
+                        type: string
+                      subdomain:
+                        type: string
+        "404":
+          $ref: "#/components/responses/404NotFound"
+
+  # ════════════════════════════════════════════
+  # PLATFORM ADMIN
+  # ════════════════════════════════════════════
+  /api/payment-setup:
+    get:
+      tags: [Payment Set-up]
+      operationId: getPaymentSetup
+      summary: The bank account the co-op is paid into
+      description: |
+        Whether members can be given account numbers yet (`isReady`), and the last
+        bank account an officer gave, with what became of it.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      responses:
+        "200":
+          description: Where payment set-up stands
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/PaymentSetupStatus"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+    post:
+      tags: [Payment Set-up]
+      operationId: requestPaymentSetup
+      summary: Give the bank account the co-op is paid into
+      description: |
+        Saves the account for someone else to confirm. `setup.waitingFor` says who:
+        another officer, or Cooplon's team (`operator`) when the co-op has only one
+        officer, even if it adds another afterwards. Nothing is set up at Paystack
+        before that.
+
+        A 409 means payments are set up already, or another account is waiting.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BankAccount"
+      responses:
+        "201":
+          description: The account is waiting to be confirmed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/PaymentSetupStatus"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "409":
+          $ref: "#/components/responses/409Conflict"
+        "422":
+          description: The bank has no such account (`payment_setup.account_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/500ServerError"
+
+  /api/payment-setup/check:
+    post:
+      tags: [Payment Set-up]
+      operationId: checkBankAccount
+      summary: See whose bank account it is
+      description: |
+        The name the bank holds, for the officer to compare before they give the
+        account. Saves nothing. Limited to ten a minute, together with giving and
+        confirming an account.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BankAccount"
+      responses:
+        "200":
+          description: The name on the account
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    required: [accountName]
+                    properties:
+                      accountName:
+                        type: string
+                        example: AL NOOR COOPERATIVE
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "422":
+          description: The bank has no such account (`payment_setup.account_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/500ServerError"
+
+  /api/payment-setup/confirm:
+    post:
+      tags: [Payment Set-up]
+      operationId: confirmPaymentSetup
+      summary: Confirm the bank account another officer gave
+      description: |
+        Sets the co-op up at Paystack, which can take a few seconds. The officer who
+        gave the account cannot confirm it, and nobody can when it waits for the
+        `operator` (403). If Paystack fails, the account goes on waiting and can be
+        confirmed again. A 409 means someone is confirming it right now.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentSetupDecision"
+      responses:
+        "200":
+          description: Payments are set up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/PaymentSetupStatus"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          $ref: "#/components/responses/409Conflict"
+        "500":
+          $ref: "#/components/responses/500ServerError"
+
+  /api/payment-setup/reject:
+    post:
+      tags: [Payment Set-up]
+      operationId: rejectPaymentSetup
+      summary: Reject the bank account that is waiting
+      description: |
+        Any officer can, and the one who gave it can too, to withdraw it.
+        A 409 means someone is confirming it right now.
+      security:
+        - officerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentSetupDecision"
+      responses:
+        "200":
+          description: The account is rejected, and another can be given
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/PaymentSetupStatus"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          $ref: "#/components/responses/409Conflict"
+
+  /api/platform/members:
+    get:
+      tags: [Platform Admin]
+      operationId: listPlatformMembers
+      summary: List members for a specific cooperative
+      description: |
+        A paginated list of a cooperative's members, or of the ones it removed,
+        with enough to help someone who calls. Platform admin only. It is the only
+        thing a platform admin can read inside a cooperative: every other
+        cooperative endpoint answers 403.
+      security:
+        - platformAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantSubdomain"
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - name: removed
+          in: query
+          schema:
+            type: boolean
+            default: false
+          description: List the removed members instead.
+      responses:
+        "200":
+          description: List of all members
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PlatformMember"
                   pagination:
                     $ref: "#/components/schemas/Pagination"
         "401":
@@ -3810,16 +6332,129 @@ paths:
         "403":
           $ref: "#/components/responses/403Forbidden"
 
-  # ════════════════════════════════════════════
-  # PLATFORM ADMIN
-  # ════════════════════════════════════════════
+  /api/platform/payment-setups:
+    get:
+      tags: [Platform Admin]
+      operationId: listWaitingPaymentSetups
+      summary: List the bank accounts that wait for a platform admin
+      description: |
+        Those given by a co-op's only officer, who has nobody else to confirm them.
+        Oldest first.
+      security:
+        - platformAuth: []
+      responses:
+        "200":
+          description: The accounts waiting
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WaitingPaymentSetup"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+
+  /api/platform/payment-setups/confirm:
+    post:
+      tags: [Platform Admin]
+      operationId: confirmPaymentSetupForTenant
+      summary: Confirm the bank account of a co-op with one officer
+      description: |
+        Sets the co-op up at Paystack, and is recorded. If Paystack fails, the account
+        goes on waiting and can be confirmed again.
+
+        A 409 means it is for another officer to decide, or that someone is
+        confirming it right now.
+      security:
+        - platformAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentSetupDecision"
+      responses:
+        "200":
+          description: Payments are set up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/PaymentSetupStatus"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          $ref: "#/components/responses/409Conflict"
+        "500":
+          $ref: "#/components/responses/500ServerError"
+
+  /api/platform/payment-setups/reject:
+    post:
+      tags: [Platform Admin]
+      operationId: rejectPaymentSetupForTenant
+      summary: Reject the bank account of a co-op with one officer
+      description: |
+        Recorded too. The officer can then give another account.
+
+        A 409 means it is for another officer to decide, or that someone is
+        confirming it right now.
+      security:
+        - platformAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentSetupDecision"
+      responses:
+        "200":
+          description: The account is rejected
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    $ref: "#/components/schemas/PaymentSetupStatus"
+        "400":
+          $ref: "#/components/responses/400BadRequest"
+        "401":
+          $ref: "#/components/responses/401Unauthorized"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
+        "404":
+          $ref: "#/components/responses/404NotFound"
+        "409":
+          $ref: "#/components/responses/409Conflict"
 
   /api/platform/tenants:
     get:
       tags: [Platform Admin]
       operationId: listTenants
-      summary: List all tenants
-      description: Returns a paginated list of all cooperatives on the platform. Platform admin only.
+      summary: List all cooperatives
+      description: Returns a list of all tenants on the platform, optionally filtered by status.
       security:
         - platformAuth: []
       parameters:
@@ -3831,10 +6466,9 @@ paths:
           schema:
             type: string
             enum: [active, pending, inactive, suspended]
-          description: Filter by tenant status
       responses:
         "200":
-          description: List of tenants
+          description: List of cooperatives
           content:
             application/json:
               schema:
@@ -3847,8 +6481,6 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Tenant"
-                  pagination:
-                    $ref: "#/components/schemas/Pagination"
         "401":
           $ref: "#/components/responses/401Unauthorized"
         "403":
@@ -3858,21 +6490,14 @@ paths:
     get:
       tags: [Platform Admin]
       operationId: getTenant
-      summary: Get tenant details
-      description: Returns details for a single tenant. Platform admin only.
+      summary: Get cooperative details
       security:
         - platformAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Tenant UUID
+        - $ref: "#/components/parameters/TenantId"
       responses:
         "200":
-          description: Tenant details
+          description: Cooperative details
           content:
             application/json:
               schema:
@@ -3885,26 +6510,22 @@ paths:
                     $ref: "#/components/schemas/Tenant"
         "401":
           $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
         "404":
           $ref: "#/components/responses/404NotFound"
+        "403":
+          $ref: "#/components/responses/403Forbidden"
 
     patch:
       tags: [Platform Admin]
       operationId: updateTenant
-      summary: Update tenant
-      description: Updates a tenant's name or status. Setting status from pending to active activates the cooperative. Platform admin only.
+      summary: Rename, suspend or reactivate a cooperative
+      description: |
+        Super admins only: an operator is answered 403. Who made the change, what
+        changed and the reason are recorded.
       security:
         - platformAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Tenant UUID
+        - $ref: "#/components/parameters/TenantId"
       requestBody:
         required: true
         content:
@@ -3933,119 +6554,3 @@ paths:
         "404":
           $ref: "#/components/responses/404NotFound"
 
-  /api/platform/tenants/{id}/payment-setup:
-    post:
-      tags: [Platform Admin]
-      operationId: setupTenantPayment
-      summary: Set up tenant Paystack subaccount and split
-      description: One-time setup of a tenant's Paystack subaccount and transaction split. The tenant is named in the body, not by subdomain — this route has no tenant resolution. Setting it up twice is a 409. Platform admin only.
-      security:
-        - platformAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Tenant UUID
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/TenantPaymentSetupRequest"
-      responses:
-        "200":
-          description: Payment setup completed
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    $ref: "#/components/schemas/TenantPaymentSetupResponse"
-        "400":
-          $ref: "#/components/responses/400BadRequest"
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-        "404":
-          $ref: "#/components/responses/404NotFound"
-        "409":
-          $ref: "#/components/responses/409Conflict"
-
-  /api/platform/admins:
-    get:
-      tags: [Platform Admin]
-      operationId: listPlatformAdmins
-      summary: List platform admins
-      description: Returns a paginated list of all Cooplon platform staff. Platform admin only.
-      security:
-        - platformAuth: []
-      parameters:
-        - $ref: "#/components/parameters/PageParam"
-        - $ref: "#/components/parameters/LimitParam"
-      responses:
-        "200":
-          description: List of platform admins
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/PlatformAdmin"
-                  pagination:
-                    $ref: "#/components/schemas/Pagination"
-        "401":
-          $ref: "#/components/responses/401Unauthorized"
-        "403":
-          $ref: "#/components/responses/403Forbidden"
-
-  # ════════════════════════════════════════════
-  # ONBOARDING
-  # ════════════════════════════════════════════
-
-  /api/onboarding/register:
-    post:
-      tags: [Onboarding]
-      operationId: registerCooperative
-      summary: Register a new cooperative
-      description: |
-        Self-service cooperative registration. No authentication required.
-        Creates the tenant schema, provisions the founding admin member,
-        and returns an admin email that a platform admin must set an initial password for.
-        The tenant starts with status `pending` and must be activated by a platform admin.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CooperativeRegistrationRequest"
-      responses:
-        "201":
-          description: Cooperative registered
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  data:
-                    $ref: "#/components/schemas/CooperativeRegistrationResponse"
-        "400":
-          $ref: "#/components/responses/400BadRequest"
-        "409":
-          $ref: "#/components/responses/409Conflict"
