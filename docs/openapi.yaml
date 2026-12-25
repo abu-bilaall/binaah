@@ -78,8 +78,8 @@ tags:
     description: How many members the co-op has paid for, and paying for more
   - name: Transactions
     description: Read-only transaction log (admin)
-  - name: Policy
-    description: Cooperative policy engine administration (vocabulary, rules, rule change history)
+  - name: Rules
+    description: Extra conditions a co-op adds on top of its bylaws, and their change history. Loan products, member categories and savings schemes are read-only here, and change through the bylaws
   - name: Platform Admin
     description: Platform-level administration (Cooplon staff only)
   - name: Onboarding
@@ -1417,7 +1417,7 @@ components:
           type: string
           format: date-time
 
-    # ── Policy engine ─────────────────────────────
+    # ── Rules ─────────────────────────────
     EvaluationPoint:
       type: object
       required: [slug, domain, phase, gating, requires, description]
@@ -3210,7 +3210,7 @@ paths:
     patch:
       tags: [Members]
       operationId: approveMember
-      summary: Approve a member's membership through the policy gate
+      summary: Approve a member
       description: |
         Evaluates the cooperative's rules at `membership.activation.requested`
         and transitions the member `pending_kyc` → `active` only when no rule
@@ -5665,12 +5665,12 @@ paths:
           $ref: "#/components/responses/403Forbidden"
 
   # ════════════════════════════════════════════
-  # POLICY ENGINE (admin)
+  # RULES (admin)
   # ════════════════════════════════════════════
 
   /api/policy/evaluation-points:
     get:
-      tags: [Policy]
+      tags: [Rules]
       operationId: listEvaluationPoints
       summary: List evaluation points
       description: The moments a cooperative's rules can attach to, grouped by domain and phase.
@@ -5700,7 +5700,7 @@ paths:
 
   /api/policy/vocabulary:
     get:
-      tags: [Policy]
+      tags: [Rules]
       operationId: listVocabulary
       summary: List the cooperative's vocabulary items
       description: Read-only. Products, categories and savings schemes change through the bylaws (`/api/bylaws`).
@@ -5739,7 +5739,7 @@ paths:
 
   /api/policy/rules:
     get:
-      tags: [Policy]
+      tags: [Rules]
       operationId: listRules
       summary: List the cooperative's policy rules
       security:
@@ -5773,7 +5773,7 @@ paths:
         "403":
           $ref: "#/components/responses/403Forbidden"
     post:
-      tags: [Policy]
+      tags: [Rules]
       operationId: createRule
       summary: Create a policy rule
       description: Writing the rule also writes its activation entry in the rule's change history.
@@ -5811,7 +5811,7 @@ paths:
 
   /api/policy/rules/{id}:
     patch:
-      tags: [Policy]
+      tags: [Rules]
       operationId: updateRule
       summary: Update a policy rule, or enable or disable it
       description: |
@@ -5857,7 +5857,7 @@ paths:
         "404":
           $ref: "#/components/responses/404NotFound"
     delete:
-      tags: [Policy]
+      tags: [Rules]
       operationId: deleteRule
       summary: Disable a policy rule
       description: The rule row is kept; disabling is recorded in its change history.
@@ -5894,7 +5894,7 @@ paths:
 
   /api/policy/rules/{id}/changes:
     get:
-      tags: [Policy]
+      tags: [Rules]
       operationId: listRuleChanges
       summary: List a rule's change history
       description: |

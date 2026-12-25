@@ -37,7 +37,7 @@ The full API specification is documented in [`openapi.yaml`](./docs/openapi.yaml
 
 **[→ Try the Frontend](https://binaah.vercel.app)**
 
-The documentation covers sign-in, registering a co-op, joining as a member, bylaws, officers and their sign-offs, loans and repayments, virtual accounts, subscriptions, the policy engine, and more. No server setup required, you can browse it directly in your browser.
+The documentation covers sign-in, registering a co-op, joining as a member, bylaws, officers and their sign-offs, loans and repayments, virtual accounts, subscriptions, and more. No server setup required, you can browse it directly in your browser.
 
 ---
 
@@ -46,23 +46,23 @@ The documentation covers sign-in, registering a co-op, joining as a member, byla
 **For the co-op**
 
 - **Self-service registration** — A co-op registers online and opens once Paystack confirms its first year's payment. It pays for the number of members it has, and can pay for more during the year
-- **Bylaws** — Officers answer a questionnaire about how their co-op saves, lends and admits members. They can try the answers on a made-up member before signing, and signing turns them into the co-op's live rules
+- **Bylaws** — Each co-op runs on its own. Officers answer a questionnaire about how the co-op saves, lends and admits members, read the answers back in plain sentences, and can try a loan for a made-up member. Signing puts them into effect: the savings scheme, member categories, loan products and joining requirements
 - **Two-person control** — Where a co-op has two or more active officers, new bylaws, new officers, role changes and the co-op's bank account all wait for a second officer to confirm
 
 **For members**
 
 - **Joining step by step** — Members join by invite, then see what is left to do: details, documents, guarantors, a referrer or fees, depending on what their co-op asks for
-- **Virtual accounts** — Each member gets a dedicated Paystack account number to pay into, once their identity is confirmed
-- **Loans** — Members see the repayment schedule, the most they can borrow, and every reason they would be refused before they apply. Officers sign off as many times as the loan product requires, then pay the loan out by bank transfer outside the platform
+- **Virtual accounts** — Each approved member gets a dedicated Paystack account number to pay into, once their identity is confirmed
+- **Loans** — Members see the repayment schedule, the most they can borrow, and every reason they would be refused before they apply. Each loan product says how many officers must sign off, and which roles may. The co-op then pays the loan out by bank transfer, outside the platform
 - **Repayments** — Co-ops choose whether a member's transfer clears their loan first, or only what is due, with the rest going to savings
 
 **Under the hood**
 
 - **Multi-tenant architecture** — Each cooperative is an isolated PostgreSQL schema
 - **Three auth contexts** — Members, officers, and platform staff. Platform staff cannot open a co-op's loans, contributions or transactions
-- **Policy engine** — Rules run at evaluation points (`loan.approval.requested`, `membership.activation.requested`, etc.), and a refusal lists every unmet reason at once
-- **Double-entry ledger** — Every movement of money is posted as a balanced journal entry, in the same database transaction as the payment it records
-- **Audit trail** — Rule change history, the terms each loan was approved on, transaction logs, and a record of changes made by platform staff
+- **Bylaws become enforced terms** — Signed answers are compiled into loan products, member categories and a savings scheme, applied in one transaction. Each loan product enforces its own limits, guarantors and repayment schedule, and a refusal lists every unmet reason at once
+- **Double-entry ledger** — Membership fees, contributions, loan payouts, repayments and refunds are each posted as a balanced journal entry, in the same database transaction as the record itself
+- **Audit trail** — Who signed the bylaws and who confirmed them, the terms each loan was approved on, transaction logs, and a record of changes made by platform staff
 - **Halal by design** — Loans are interest-free. Profit-sharing, the permissible alternative, is planned but not built yet
 
 ---
@@ -93,7 +93,7 @@ The documentation covers sign-in, registering a co-op, joining as a member, byla
 ## Deep Dives (coming soon)
 
 - → *Deep dive 00: [Case Study — Multi-Tenant PostgreSQL Architecture](#)* (coming soon)
-- → *Deep dive 01: [Case Study — Policy Engine Design](#)* (coming soon)
+- → *Deep dive 01: [Case Study — Turning a Co-op's Bylaws into Enforced Terms](#)* (coming soon)
 
 ---
 
